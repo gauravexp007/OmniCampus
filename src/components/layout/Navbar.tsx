@@ -63,6 +63,19 @@ export const Navbar: React.FC<NavbarProps> = ({
       }
       return true;
     }
+    if (role === 'Faculty') {
+      if (n.recipientRole !== 'Faculty') return false;
+      if (n.recipientId) {
+        const target = n.recipientId.toLowerCase().trim();
+        const myEmail = (currentUser.email || '').toLowerCase().trim();
+        const myUid = (currentUser.uid || '').toLowerCase().trim();
+        const myId = (currentUser.idNumber || '').toLowerCase().trim();
+        if (target !== myEmail && target !== myUid && target !== myId) {
+          return false;
+        }
+      }
+      return true;
+    }
     return n.recipientRole === role;
   });
 
@@ -120,7 +133,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
 
         {/* Desktop Breadcrumb Trail */}
-        <div className="hidden lg:flex items-center gap-1 text-xs text-slate-400 dark:text-[#8ea1a5] min-w-0 max-w-[180px] xl:max-w-[280px]">
+        <div className="hidden lg:flex items-center gap-1 text-xs text-slate-400 dark:text-[#8ea1a5] min-w-0 max-w-[240px] xl:max-w-[360px]">
           <button
             onClick={() => onSelectModule && onSelectModule('dashboard')}
             className="flex items-center gap-1 text-slate-500 dark:text-[#a3f7bf] hover:text-brand dark:hover:text-white transition-colors cursor-pointer shrink-0"
@@ -129,7 +142,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="hidden xl:inline">Home</span>
           </button>
           <ChevronRight className="w-3 h-3 text-slate-300 dark:text-[#55666d] shrink-0" />
-          <span className="font-bold text-slate-900 dark:text-white truncate">{moduleNames[currentModule]}</span>
+          {currentModule === 'lectureplan' ? (
+            <>
+              <button
+                onClick={() => onSelectModule && onSelectModule('timetable')}
+                className="text-slate-500 dark:text-[#a3f7bf] hover:text-brand dark:hover:text-white transition-colors cursor-pointer shrink-0 truncate"
+              >
+                Class Timetable
+              </button>
+              <ChevronRight className="w-3 h-3 text-slate-300 dark:text-[#55666d] shrink-0" />
+              <span className="font-bold text-slate-900 dark:text-white truncate">{moduleNames[currentModule]}</span>
+            </>
+          ) : (
+            <span className="font-bold text-slate-900 dark:text-white truncate">{moduleNames[currentModule]}</span>
+          )}
         </div>
 
         {/* Mobile & Tablet Current Module Chip */}
@@ -270,9 +296,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                       >
                         <div className="flex items-start justify-between gap-1">
                           <div className="flex items-center gap-2 flex-1 min-w-0">
-                            {item.metadata?.status === 'Present' ? (
+                            {item.metadata?.status === 'Present' || item.metadata?.status === 'Covered' ? (
                               <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-                            ) : item.metadata?.status === 'Absent' ? (
+                            ) : item.metadata?.status === 'Absent' || item.metadata?.status === 'Missed' ? (
                               <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0" />
                             ) : (
                               <span className="w-2 h-2 rounded-full bg-brand shrink-0" />
@@ -288,8 +314,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                           <div className="mt-1.5 pl-6 flex items-center gap-1.5">
                             <span
                               className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                                item.metadata.status === 'Present'
+                                item.metadata.status === 'Present' || item.metadata.status === 'Covered'
                                   ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-400/40'
+                                  : item.metadata.status === 'Cover Requested'
+                                  ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-400/40'
                                   : 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-400/40'
                               }`}
                             >

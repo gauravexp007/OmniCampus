@@ -254,6 +254,80 @@ export function formatMinutesTo24H(min: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+// Official Campus Class Hours: 09:15 AM (555 mins) to 04:45 PM (1005 mins)
+export const CLASS_DAY_START_MIN = 9 * 60 + 15; // 555 (09:15 AM)
+export const CLASS_DAY_END_MIN = 16 * 60 + 45;  // 1005 (04:45 PM)
+export const CLASS_HOURS_LABEL = '09:15 AM - 04:45 PM';
+
+// Mandatory daily Lunch Break window: 01:00 PM (780 mins) to 02:00 PM (840 mins) across all days
+export const LUNCH_BREAK_START_MIN = 13 * 60; // 780 (1:00 PM)
+export const LUNCH_BREAK_END_MIN = 14 * 60;   // 840 (2:00 PM)
+export const LUNCH_BREAK_LABEL = '01:00 PM - 02:00 PM';
+
+export function isWithinClassHours(startMin: number, endMin: number): boolean {
+  return startMin >= CLASS_DAY_START_MIN && endMin <= CLASS_DAY_END_MIN && endMin > startMin;
+}
+
+export function slotWithinClassHours(timeStr: string, durationMinutes?: number): boolean {
+  if (!timeStr) return false;
+  const parsed = parseTimeToMinutes(timeStr);
+  const end = durationMinutes ? parsed.start + durationMinutes : parsed.end;
+  return isWithinClassHours(parsed.start, end);
+}
+
+export function overlapsLunchBreak(startMin: number, endMin: number): boolean {
+  return Math.max(startMin, LUNCH_BREAK_START_MIN) < Math.min(endMin, LUNCH_BREAK_END_MIN);
+}
+
+export function slotOverlapsLunchBreak(timeStr: string, durationMinutes?: number): boolean {
+  if (!timeStr) return false;
+  const parsed = parseTimeToMinutes(timeStr);
+  const end = durationMinutes ? parsed.start + durationMinutes : parsed.end;
+  return overlapsLunchBreak(parsed.start, end);
+}
+
+export interface ClassGridBand {
+  id: string;
+  startMin: number;
+  endMin: number;
+  durationMin: number;
+  label: string;
+  endLabel: string;
+  isLunch: boolean;
+}
+
+// Exact grid bands partitioning 09:15 AM to 04:45 PM with a clean single 01:00 PM - 02:00 PM lunch band
+export const CLASS_GRID_BANDS: ClassGridBand[] = [
+  { id: '09:15', startMin: 555, endMin: 600, durationMin: 45, label: '9:15 AM', endLabel: '10:00 AM', isLunch: false },
+  { id: '10:00', startMin: 600, endMin: 630, durationMin: 30, label: '10:00 AM', endLabel: '10:30 AM', isLunch: false },
+  { id: '10:30', startMin: 630, endMin: 660, durationMin: 30, label: '10:30 AM', endLabel: '11:00 AM', isLunch: false },
+  { id: '11:00', startMin: 660, endMin: 690, durationMin: 30, label: '11:00 AM', endLabel: '11:30 AM', isLunch: false },
+  { id: '11:30', startMin: 690, endMin: 720, durationMin: 30, label: '11:30 AM', endLabel: '12:00 PM', isLunch: false },
+  { id: '12:00', startMin: 720, endMin: 750, durationMin: 30, label: '12:00 PM', endLabel: '12:30 PM', isLunch: false },
+  { id: '12:30', startMin: 750, endMin: 780, durationMin: 30, label: '12:30 PM', endLabel: '1:00 PM', isLunch: false },
+  { id: '13:00', startMin: 780, endMin: 840, durationMin: 60, label: '1:00 PM', endLabel: '2:00 PM', isLunch: true },
+  { id: '14:00', startMin: 840, endMin: 870, durationMin: 30, label: '2:00 PM', endLabel: '2:30 PM', isLunch: false },
+  { id: '14:30', startMin: 870, endMin: 900, durationMin: 30, label: '2:30 PM', endLabel: '3:00 PM', isLunch: false },
+  { id: '15:00', startMin: 900, endMin: 930, durationMin: 30, label: '3:00 PM', endLabel: '3:30 PM', isLunch: false },
+  { id: '15:30', startMin: 930, endMin: 960, durationMin: 30, label: '3:30 PM', endLabel: '4:00 PM', isLunch: false },
+  { id: '16:00', startMin: 960, endMin: 1005, durationMin: 45, label: '4:00 PM', endLabel: '4:45 PM', isLunch: false },
+];
+
+// Standard non-lunch lecture time slot presets (strictly within 09:15 AM - 04:45 PM, excluding 01:00 PM - 02:00 PM)
+export const LECTURE_TIME_SLOT_PRESETS: { label: string; startMin: number; duration: number }[] = [
+  { label: '09:15 AM - 10:15 AM', startMin: 9 * 60 + 15, duration: 60 },
+  { label: '09:15 AM - 10:45 AM', startMin: 9 * 60 + 15, duration: 90 },
+  { label: '10:15 AM - 11:15 AM', startMin: 10 * 60 + 15, duration: 60 },
+  { label: '10:45 AM - 12:15 PM', startMin: 10 * 60 + 45, duration: 90 },
+  { label: '11:30 AM - 01:00 PM', startMin: 11 * 60 + 30, duration: 90 },
+  { label: '12:00 PM - 01:00 PM', startMin: 12 * 60, duration: 60 },
+  { label: '02:00 PM - 03:00 PM', startMin: 14 * 60, duration: 60 },
+  { label: '02:00 PM - 03:30 PM', startMin: 14 * 60, duration: 90 },
+  { label: '02:00 PM - 04:00 PM', startMin: 14 * 60, duration: 120 },
+  { label: '03:15 PM - 04:45 PM', startMin: 15 * 60 + 15, duration: 90 },
+  { label: '03:45 PM - 04:45 PM', startMin: 15 * 60 + 45, duration: 60 },
+];
+
 export interface TimetableConflict {
   id: string;
   type: 'room_clash' | 'instructor_clash' | 'batch_clash';

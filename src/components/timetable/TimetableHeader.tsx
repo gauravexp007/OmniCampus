@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Filter,
   UserCheck,
+  ClipboardList,
 } from 'lucide-react';
 import { TimetableCategory, TIMETABLE_CATEGORIES, PASTEL_PALETTES } from './TimetableTypes';
 import { FacultyMember } from '../../types';
@@ -34,6 +35,9 @@ interface TimetableHeaderProps {
   facultyId?: string;
   facultyName?: string;
   totalSlots: number;
+  onOpenLecturePlan?: () => void;
+  lecturePlanCount?: number;
+  missedLectureCount?: number;
 }
 
 export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
@@ -57,6 +61,9 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
   facultyId,
   facultyName,
   totalSlots,
+  onOpenLecturePlan,
+  lecturePlanCount = 0,
+  missedLectureCount = 0,
 }) => {
   return (
     <div className="space-y-4">
@@ -197,6 +204,37 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
             >
               <Plus className="w-4 h-4" />
               <span>Add Block</span>
+            </button>
+          )}
+
+          {/* Square Button: Open Lecture Plan Section Separately */}
+          {onOpenLecturePlan && (
+            <button
+              type="button"
+              id="timetable-lecture-plan-btn"
+              onClick={onOpenLecturePlan}
+              title="Open Lecture Plan"
+              className="relative w-16 h-16 sm:w-[68px] sm:h-[68px] aspect-square rounded-2xl bg-brand hover:bg-brand-hover text-white shadow-sm hover:shadow-md active:scale-95 transition-all flex flex-col items-center justify-center gap-1 px-1.5 shrink-0 cursor-pointer"
+            >
+              <ClipboardList className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] font-extrabold leading-tight text-center">
+                Lecture Plan
+              </span>
+              {isAdmin && missedLectureCount > 0 ? (
+                <span
+                  title={`${missedLectureCount} missed lecture reason${missedLectureCount > 1 ? 's' : ''}`}
+                  className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs ring-2 ring-white dark:ring-[#2b2b2b]"
+                >
+                  {missedLectureCount}
+                </span>
+              ) : lecturePlanCount > 0 ? (
+                <span
+                  title={`${lecturePlanCount} planned lecture${lecturePlanCount > 1 ? 's' : ''}`}
+                  className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-slate-900 dark:bg-[#1f2933] text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs ring-2 ring-white dark:ring-[#2b2b2b]"
+                >
+                  {lecturePlanCount}
+                </span>
+              ) : null}
             </button>
           )}
         </div>

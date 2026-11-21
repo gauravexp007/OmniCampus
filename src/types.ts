@@ -201,12 +201,12 @@ export interface AppNotification {
   time: string;
   timestamp: number;
   read: boolean;
-  type?: 'attendance' | 'academic' | 'exam' | 'fee' | 'general';
+  type?: 'attendance' | 'academic' | 'exam' | 'fee' | 'general' | 'warning' | 'substitute';
   metadata?: {
     courseCode?: string;
     courseTitle?: string;
     date?: string;
-    status?: 'Present' | 'Absent' | 'Late';
+    status?: 'Present' | 'Absent' | 'Late' | 'Missed' | 'Covered' | 'Cover Requested';
     markedBy?: string;
     studentName?: string;
   };
@@ -483,11 +483,13 @@ export interface SemesterProgressDataPoint {
 }
 
 export type LecturePlanStatus = 'pending' | 'completed' | 'missed';
+export type LectureSubstituteStatus = 'none' | 'requested' | 'accepted';
 
 export interface LecturePlanItem {
   id: string;
   serialNo?: number;
   date: string; // YYYY-MM-DD
+  timeSlot?: string; // e.g., "09:00 AM - 10:30 AM"
   topicName: string;
   courseCode?: string;
   courseTitle?: string;
@@ -500,6 +502,21 @@ export interface LecturePlanItem {
   facultyUid?: string;
   facultyName: string;
   facultyEmail?: string;
+  // Lecture Cover / Substitute Request & Acknowledgement Flow
+  substituteStatus?: LectureSubstituteStatus;
+  substituteRequestedAt?: string;
+  substituteReason?: string;
+  substituteFacultyUid?: string;
+  substituteFacultyId?: string;
+  substituteFacultyName?: string;
+  substituteFacultyEmail?: string;
+  substituteAcceptedAt?: string;
+  substituteAcknowledged?: boolean;
+  substituteAcknowledgedAt?: string;
+  // Actual Faculty Who Took / Delivered the Lecture (for Admin Ledger)
+  takenByFacultyUid?: string;
+  takenByFacultyName?: string;
+  takenByFacultyEmail?: string;
   createdAt: string;
   updatedAt?: string;
 }

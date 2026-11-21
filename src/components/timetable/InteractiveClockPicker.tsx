@@ -1,6 +1,11 @@
 import React from 'react';
-import { Clock, Zap } from 'lucide-react';
-import { formatMinutesToTime } from './TimetableTypes';
+import { Clock, Zap, Lock } from 'lucide-react';
+import {
+  formatMinutesToTime,
+  overlapsLunchBreak,
+  isWithinClassHours,
+  CLASS_HOURS_LABEL,
+} from './TimetableTypes';
 
 interface InteractiveClockPickerProps {
   startTimeMinutes: number;
@@ -20,38 +25,40 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
   const isPM = currentHour24 >= 12;
   const currentHour12 = currentHour24 % 12 === 0 ? 12 : currentHour24 % 12;
 
-  // Standard university lecture slots (1-click instantaneous setup)
+  // Standard university lecture slots (strictly 09:15 AM - 04:45 PM, excluding 01:00 PM - 02:00 PM Lunch Break)
   const quickClassSlots = [
-    { label: '08:30 AM - 10:00 AM', startMin: 8 * 60 + 30, dur: 90 },
-    { label: '09:00 AM - 10:30 AM', startMin: 9 * 60, dur: 90 },
+    { label: '09:15 AM - 10:45 AM', startMin: 9 * 60 + 15, dur: 90 },
+    { label: '09:15 AM - 10:15 AM', startMin: 9 * 60 + 15, dur: 60 },
     { label: '10:45 AM - 12:15 PM', startMin: 10 * 60 + 45, dur: 90 },
-    { label: '11:00 AM - 12:30 PM', startMin: 11 * 60, dur: 90 },
-    { label: '01:30 PM - 03:00 PM', startMin: 13 * 60 + 30, dur: 90 },
+    { label: '11:30 AM - 01:00 PM', startMin: 11 * 60 + 30, dur: 90 },
+    { label: '12:00 PM - 01:00 PM', startMin: 12 * 60, dur: 60 },
     { label: '02:00 PM - 03:30 PM', startMin: 14 * 60, dur: 90 },
-    { label: '03:30 PM - 05:00 PM', startMin: 15 * 60 + 30, dur: 90 },
+    { label: '02:00 PM - 04:00 PM', startMin: 14 * 60, dur: 120 },
+    { label: '03:15 PM - 04:45 PM', startMin: 15 * 60 + 15, dur: 90 },
   ];
 
-  // Standard lecture starting hours
+  // Standard lecture starting hours within 09:15 AM - 04:45 PM (1:00 PM locked for daily Lunch Break)
   const lectureHours = [
-    { h12: 8, isPM: false, label: '8:00 AM' },
-    { h12: 9, isPM: false, label: '9:00 AM' },
-    { h12: 10, isPM: false, label: '10:00 AM' },
-    { h12: 11, isPM: false, label: '11:00 AM' },
-    { h12: 12, isPM: true, label: '12:00 PM' },
-    { h12: 1, isPM: true, label: '1:00 PM' },
-    { h12: 2, isPM: true, label: '2:00 PM' },
-    { h12: 3, isPM: true, label: '3:00 PM' },
-    { h12: 4, isPM: true, label: '4:00 PM' },
+    { h12: 9, isPM: false, label: '9:15 AM', defaultMin: 15, isLunch: false },
+    { h12: 10, isPM: false, label: '10:00 AM', defaultMin: 0, isLunch: false },
+    { h12: 11, isPM: false, label: '11:00 AM', defaultMin: 0, isLunch: false },
+    { h12: 12, isPM: true, label: '12:00 PM', defaultMin: 0, isLunch: false },
+    { h12: 1, isPM: true, label: '1:00 PM', defaultMin: 0, isLunch: true },
+    { h12: 2, isPM: true, label: '2:00 PM', defaultMin: 0, isLunch: false },
+    { h12: 3, isPM: true, label: '3:00 PM', defaultMin: 0, isLunch: false },
+    { h12: 4, isPM: true, label: '4:00 PM', defaultMin: 0, isLunch: false },
   ];
 
-  const handleSelectHour = (h12: number, pm: boolean) => {
+  const handleSelectHour = (h12: number, pm: boolean, preferredMin?: number) => {
     let new24 = h12;
     if (pm) {
       new24 = h12 === 12 ? 12 : h12 + 12;
     } else {
       new24 = h12 === 12 ? 0 : h12;
     }
-    onChangeStartTime(new24 * 60 + currentMinute);
+    let nextMin = preferredMin !== undefined ? preferredMin : currentMinute;
+    if (new24 === 9 && nextMin < 15) nextMin = 15;
+    onChangeStartTime(new24 * 60 + nextMin);
   };
 
   const handleToggleAMPM = (targetPM: boolean) => {
@@ -162,25 +169,39 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
               const x = Math.round(radius * Math.cos(rad));
               const y = Math.round(radius * Math.sin(rad));
               const isSelected = currentHour12 === num;
+              const isLunchDialNum = num === 1;
+              const isOutsideClassDialNum = num >= 5 && num <= 8;
+              const isDisabledDialNum = isLunchDialNum || isOutsideClassDialNum;
 
               return (
                 <button
                   key={num}
                   type="button"
+                  disabled={isDisabledDialNum}
                   onClick={() => {
-                    // Intelligently infer AM/PM for academic classes if hour is 1-6 (PM), 8-11 (AM), 12 (PM)
-                    const autoPM = num >= 1 && num <= 6 ? true : num === 12 ? true : false;
-                    handleSelectHour(num, autoPM);
+                    if (isDisabledDialNum) return;
+                    const autoPM = num >= 2 && num <= 4 ? true : num === 12 ? true : false;
+                    handleSelectHour(num, autoPM, num === 9 ? 15 : undefined);
                   }}
                   style={{
                     transform: `translate(${x}px, ${y}px)`,
                   }}
-                  className={`absolute w-7 h-7 rounded-full text-xs font-black flex items-center justify-center transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-brand text-white shadow-sm scale-110 z-10 ring-2 ring-brand/30'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-brand/10 hover:text-brand'
+                  className={`absolute w-7 h-7 rounded-full text-xs font-black flex items-center justify-center transition-all ${
+                    isLunchDialNum
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-dashed border-amber-400 cursor-not-allowed opacity-80'
+                      : isOutsideClassDialNum
+                      ? 'text-slate-300 dark:text-slate-600 cursor-not-allowed opacity-50'
+                      : isSelected
+                      ? 'bg-brand text-white shadow-sm scale-110 z-10 ring-2 ring-brand/30 cursor-pointer'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-brand/10 hover:text-brand cursor-pointer'
                   }`}
-                  title={`Set hour to ${num}:00`}
+                  title={
+                    isLunchDialNum
+                      ? '1:00 PM - 2:00 PM is reserved for Lunch Break'
+                      : isOutsideClassDialNum
+                      ? `Classes are only allowed between ${CLASS_HOURS_LABEL}`
+                      : `Set hour to ${num === 9 ? '9:15 AM' : `${num}:00`}`
+                  }
                 >
                   {num}
                 </button>
@@ -244,18 +265,33 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
                   <button
                     key={item.label}
                     type="button"
-                    onClick={() => handleSelectHour(item.h12, item.isPM)}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer border text-center ${
-                      isSelected
-                        ? 'bg-brand text-white border-brand shadow-xs font-black scale-102'
-                        : 'bg-white dark:bg-[#282828] text-slate-800 dark:text-slate-200 border-slate-200 dark:border-[#525252] hover:border-brand hover:text-brand'
+                    disabled={item.isLunch}
+                    onClick={() => !item.isLunch && handleSelectHour(item.h12, item.isPM, item.defaultMin)}
+                    title={item.isLunch ? '1:00 PM - 2:00 PM is reserved for Daily Lunch Break' : undefined}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all border text-center flex items-center justify-center gap-1 ${
+                      item.isLunch
+                        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-dashed border-amber-400 dark:border-amber-600 cursor-not-allowed opacity-85'
+                        : isSelected
+                        ? 'bg-brand text-white border-brand shadow-xs font-black scale-102 cursor-pointer'
+                        : 'bg-white dark:bg-[#282828] text-slate-800 dark:text-slate-200 border-slate-200 dark:border-[#525252] hover:border-brand hover:text-brand cursor-pointer'
                     }`}
                   >
-                    {item.label}
+                    {item.isLunch && <Lock className="w-3 h-3 shrink-0" />}
+                    <span>{item.isLunch ? '1 PM Lunch' : item.label}</span>
                   </button>
                 );
               })}
             </div>
+            {overlapsLunchBreak(startTimeMinutes, endTimeMinutes) && (
+              <p className="mt-2 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+                Selected period overlaps the mandatory 01:00 PM – 02:00 PM Lunch Break.
+              </p>
+            )}
+            {!isWithinClassHours(startTimeMinutes, endTimeMinutes) && (
+              <p className="mt-2 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+                Classes are strictly allowed only between {CLASS_HOURS_LABEL}.
+              </p>
+            )}
           </div>
 
           {/* Minute Selector */}

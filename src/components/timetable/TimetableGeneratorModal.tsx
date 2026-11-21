@@ -197,9 +197,8 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
   facultyList,
 }) => {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('cs-ai-sem6');
-  const [includeLunchBreak, setIncludeLunchBreak] = useState<boolean>(true);
   const [afternoonLabsOnly, setAfternoonLabsOnly] = useState<boolean>(true);
-  const [maxLecturesPerDay, setMaxLecturesPerDay] = useState<number>(3);
+  const [maxLecturesPerDay] = useState<number>(3);
   const [replaceMode, setReplaceMode] = useState<'replace' | 'merge'>('replace');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generationSuccess, setGenerationSuccess] = useState<boolean>(false);
@@ -260,15 +259,15 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
       days.forEach((day, dayIndex) => {
         let lectureCount = 0;
 
-        // Period 1 (08:30 - 10:00 AM)
+        // Period 1 (09:15 AM - 10:45 AM)
         if (lectures.length > 0 && lectureCount < maxLecturesPerDay) {
           const item = lectures.shift()!;
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p1-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '08:30 AM - 10:00 AM',
-            startTime: '08:30 AM',
-            endTime: '10:00 AM',
+            time: '09:15 AM - 10:45 AM',
+            startTime: '09:15 AM',
+            endTime: '10:45 AM',
             durationMinutes: 90,
             courseCode: item.code,
             courseTitle: item.title,
@@ -286,9 +285,9 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p1-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '08:30 AM - 10:00 AM',
-            startTime: '08:30 AM',
-            endTime: '10:00 AM',
+            time: '09:15 AM - 10:45 AM',
+            startTime: '09:15 AM',
+            endTime: '10:45 AM',
             durationMinutes: 90,
             courseCode: item.code,
             courseTitle: item.title,
@@ -302,15 +301,15 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
           });
         }
 
-        // Period 2 (10:30 AM - 12:00 PM)
+        // Period 2 (11:15 AM - 12:45 PM)
         if (lectures.length > 0 && lectureCount < maxLecturesPerDay) {
           const item = lectures.shift()!;
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p2-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '10:30 AM - 12:00 PM',
-            startTime: '10:30 AM',
-            endTime: '12:00 PM',
+            time: '11:15 AM - 12:45 PM',
+            startTime: '11:15 AM',
+            endTime: '12:45 PM',
             durationMinutes: 90,
             courseCode: item.code,
             courseTitle: item.title,
@@ -325,36 +324,16 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
           lectureCount++;
         }
 
-        // Lunch Break
-        if (includeLunchBreak && (dayIndex === 0 || dayIndex === 2 || dayIndex === 4)) {
-          generatedSlots.push({
-            id: `gen-${day.toLowerCase()}-lunch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            day,
-            time: '12:30 PM - 01:30 PM',
-            startTime: '12:30 PM',
-            endTime: '01:30 PM',
-            durationMinutes: 60,
-            courseCode: 'RECESS',
-            courseTitle: 'Lunch Break',
-            instructor: 'Campus Commons',
-            facultyId: '',
-            facultyEmail: '',
-            room: 'Dining Pavilion',
-            batch: selectedTemplate.batch,
-            type: 'Break',
-            colorTheme: 'pastel-peach',
-          });
-        }
-
-        // Period 3 (Afternoon 01:30 - 03:30 PM)
+        // Daily Lunch Break (01:00 PM - 02:00 PM) is automatically reserved across all days.
+        // Period 3 (Afternoon 02:00 PM - 04:00 PM for Labs, 02:00 PM - 03:30 PM for Tutorials/Seminars)
         if (labs.length > 0 && (afternoonLabsOnly || dayIndex % 2 === 0)) {
           const labItem = labs.shift()!;
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p3-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '01:30 PM - 03:30 PM',
-            startTime: '01:30 PM',
-            endTime: '03:30 PM',
+            time: '02:00 PM - 04:00 PM',
+            startTime: '02:00 PM',
+            endTime: '04:00 PM',
             durationMinutes: 120,
             courseCode: labItem.code,
             courseTitle: labItem.title,
@@ -371,9 +350,9 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p3-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '01:30 PM - 03:00 PM',
-            startTime: '01:30 PM',
-            endTime: '03:00 PM',
+            time: '02:00 PM - 03:30 PM',
+            startTime: '02:00 PM',
+            endTime: '03:30 PM',
             durationMinutes: 90,
             courseCode: item.code,
             courseTitle: item.title,
@@ -458,17 +437,16 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
             2. Options
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#353535] border border-slate-200 dark:border-[#444444] flex items-center justify-between">
+            <div className="p-3 rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-700/60 flex items-center justify-between">
               <div>
-                <span className="font-bold block">Lunch Break</span>
-                <span className="text-[10px] text-slate-400">12:30 PM - 01:30 PM</span>
+                <span className="font-bold block text-amber-950 dark:text-amber-100">Daily Lunch Break</span>
+                <span className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold">
+                  01:00 PM - 02:00 PM (Mandatory All Days)
+                </span>
               </div>
-              <input
-                type="checkbox"
-                checked={includeLunchBreak}
-                onChange={(e) => setIncludeLunchBreak(e.target.checked)}
-                className="w-4 h-4 accent-brand cursor-pointer"
-              />
+              <span className="px-2 py-0.5 rounded-lg bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold uppercase">
+                Locked
+              </span>
             </div>
 
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#353535] border border-slate-200 dark:border-[#444444] flex items-center justify-between">

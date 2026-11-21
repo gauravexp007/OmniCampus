@@ -9,6 +9,7 @@ import {
   BookOpen,
   ShieldCheck,
   CalendarDays,
+  AlertTriangle,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { TimetableSlot } from '../../types';
@@ -18,7 +19,16 @@ import {
   formatMinutesToTime,
   parseTimeToMinutes,
   parseSingleTimeString,
-  PASTEL_PALETTES,
+  overlapsLunchBreak,
+  slotOverlapsLunchBreak,
+  isWithinClassHours,
+  slotWithinClassHours,
+  CLASS_DAY_START_MIN,
+  CLASS_DAY_END_MIN,
+  CLASS_HOURS_LABEL,
+  LUNCH_BREAK_START_MIN,
+  LUNCH_BREAK_END_MIN,
+  LUNCH_BREAK_LABEL,
 } from '../timetable/TimetableTypes';
 import { TimetableHeader } from '../timetable/TimetableHeader';
 import { TimetableGrid } from '../timetable/TimetableGrid';
@@ -28,9 +38,14 @@ import { TimetableBlockModal } from '../timetable/TimetableBlockModal';
 import { TimetableGeneratorModal } from '../timetable/TimetableGeneratorModal';
 import { TimetableConflictsModal } from '../timetable/TimetableConflictsModal';
 
-export const TimetableModule: React.FC = () => {
+interface TimetableModuleProps {
+  onOpenLecturePlan?: () => void;
+}
+
+export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLecturePlan }) => {
   const {
     timetableSlots,
+    lecturePlans,
     addTimetableSlot,
     updateTimetableSlot,
     deleteTimetableSlot,
@@ -63,6 +78,17 @@ export const TimetableModule: React.FC = () => {
   const [isConflictsOpen, setIsConflictsOpen] = useState(false);
   const [editingSlot, setEditingSlot] = useState<Partial<TimetableSlot> | null>(null);
   const [viewingSlotDetail, setViewingSlotDetail] = useState<TimetableSlot | null>(null);
+  const [lunchWarning, setLunchWarning] = useState<string | null>(null);
+
+  const showLunchBreakBlockedNotice = (reason?: string) => {
+    const msg =
+      reason ||
+      `Daily Lunch Break (${LUNCH_BREAK_LABEL}) is reserved across all weekdays. Lectures cannot be assigned, moved, or extended into this time slot.`;
+    setLunchWarning(msg);
+    window.setTimeout(() => {
+      setLunchWarning((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  };
 
   // Available batches
   const availableBatches = useMemo(() => {
@@ -119,10 +145,32 @@ export const TimetableModule: React.FC = () => {
   // Handler: Click empty slot to add (Admin only)
   const handleAddAtSlot = (day: TimetableDay, timeStr: string) => {
     if (!isAdmin) return;
+    const rawStartMin = parseSingleTimeString(timeStr);
+    const startMin = Math.max(CLASS_DAY_START_MIN, rawStartMin);
+    if (startMin >= LUNCH_BREAK_START_MIN && startMin < LUNCH_BREAK_END_MIN) {
+      showLunchBreakBlockedNotice();
+      return;
+    }
+    if (startMin >= CLASS_DAY_END_MIN) {
+      showLunchBreakBlockedNotice(`Classes are strictly allowed only between ${CLASS_HOURS_LABEL}.`);
+      return;
+    }
+
+    // Automatically clamp default duration so it never crosses 1:00 PM Lunch Break or 4:45 PM end of day
+    let defaultDuration = 90;
+    if (startMin < LUNCH_BREAK_START_MIN && startMin + defaultDuration > LUNCH_BREAK_START_MIN) {
+      defaultDuration = Math.max(30, LUNCH_BREAK_START_MIN - startMin);
+    }
+    if (startMin + defaultDuration > CLASS_DAY_END_MIN) {
+      defaultDuration = Math.max(30, CLASS_DAY_END_MIN - startMin);
+    }
+
     setSelectedDay(day);
     setEditingSlot({
       day,
-      time: timeStr,
+      time: `${formatMinutesToTime(startMin)} - ${formatMinutesToTime(startMin + defaultDuration)}`,
+      startTime: formatMinutesToTime(startMin),
+      endTime: formatMinutesToTime(startMin + defaultDuration),
       courseCode: '',
       courseTitle: '',
       instructor: faculty[0]?.name || 'Faculty Member',
@@ -132,7 +180,7 @@ export const TimetableModule: React.FC = () => {
       batch: selectedBatch !== 'ALL' ? selectedBatch : 'Class CS-A',
       type: 'Lecture',
       colorTheme: 'pastel-blue',
-      durationMinutes: 90,
+      durationMinutes: defaultDuration,
     });
     setIsBlockModalOpen(true);
   };
@@ -150,6 +198,14 @@ export const TimetableModule: React.FC = () => {
   // Handler: Save slot (Admin only)
   const handleSaveSlot = (slotData: Omit<TimetableSlot, 'id'> & { id?: string }) => {
     if (!isAdmin) return;
+    if (slotOverlapsLunchBreak(slotData.time, slotData.durationMinutes)) {
+      showLunchBreakBlockedNotice();
+      return;
+    }
+    if (!slotWithinClassHours(slotData.time, slotData.durationMinutes)) {
+      showLunchBreakBlockedNotice(`Classes are strictly allowed only between ${CLASS_HOURS_LABEL}.`);
+      return;
+    }
     if (slotData.id) {
       updateTimetableSlot(slotData.id, slotData);
     } else {
@@ -175,7 +231,7 @@ export const TimetableModule: React.FC = () => {
     const slot = timetableSlots.find((s) => s.id === id);
     if (!slot) return;
 
-    let startMin = 9 * 60;
+    let startMin = CLASS_DAY_START_MIN;
     if (slot.startTime) {
       startMin = parseSingleTimeString(slot.startTime);
     } else if (slot.time) {
@@ -184,6 +240,19 @@ export const TimetableModule: React.FC = () => {
     }
 
     const endMin = startMin + newDuration;
+    if (overlapsLunchBreak(startMin, endMin)) {
+      showLunchBreakBlockedNotice(
+        `Cannot extend "${slot.courseCode || slot.courseTitle}" into the mandatory ${LUNCH_BREAK_LABEL} Lunch Break.`
+      );
+      return;
+    }
+    if (!isWithinClassHours(startMin, endMin)) {
+      showLunchBreakBlockedNotice(
+        `Cannot extend "${slot.courseCode || slot.courseTitle}" past official class hours (${CLASS_HOURS_LABEL}).`
+      );
+      return;
+    }
+
     const newTime = `${formatMinutesToTime(startMin)} - ${formatMinutesToTime(endMin)}`;
 
     updateTimetableSlot(id, {
@@ -202,6 +271,19 @@ export const TimetableModule: React.FC = () => {
 
     const duration = slot.durationMinutes || 90;
     const newEndTimeMinutes = newStartTimeMinutes + duration;
+    if (overlapsLunchBreak(newStartTimeMinutes, newEndTimeMinutes)) {
+      showLunchBreakBlockedNotice(
+        `Cannot move "${slot.courseCode || slot.courseTitle}" into the mandatory ${LUNCH_BREAK_LABEL} Lunch Break.`
+      );
+      return;
+    }
+    if (!isWithinClassHours(newStartTimeMinutes, newEndTimeMinutes)) {
+      showLunchBreakBlockedNotice(
+        `Cannot move "${slot.courseCode || slot.courseTitle}" outside official class hours (${CLASS_HOURS_LABEL}).`
+      );
+      return;
+    }
+
     const newTime = `${formatMinutesToTime(newStartTimeMinutes)} - ${formatMinutesToTime(
       newEndTimeMinutes
     )}`;
@@ -220,10 +302,15 @@ export const TimetableModule: React.FC = () => {
     mode: 'replace' | 'merge'
   ) => {
     if (!isAdmin) return;
+    const safeSlots = newSlots.filter(
+      (s) =>
+        !slotOverlapsLunchBreak(s.time, s.durationMinutes) &&
+        slotWithinClassHours(s.time, s.durationMinutes)
+    );
     if (mode === 'replace') {
-      batchSetTimetableSlots(newSlots);
+      batchSetTimetableSlots(safeSlots);
     } else {
-      batchSetTimetableSlots([...newSlots, ...timetableSlots]);
+      batchSetTimetableSlots([...safeSlots, ...timetableSlots]);
     }
   };
 
@@ -240,7 +327,9 @@ export const TimetableModule: React.FC = () => {
           if (!isAdmin) return;
           setEditingSlot({
             day: 'Monday',
-            time: '09:00 AM - 10:30 AM',
+            time: '09:15 AM - 10:45 AM',
+            startTime: '09:15 AM',
+            endTime: '10:45 AM',
             courseCode: '',
             courseTitle: '',
             instructor: faculty[0]?.name || 'Faculty Member',
@@ -272,6 +361,9 @@ export const TimetableModule: React.FC = () => {
         facultyId={currentFacultyId}
         facultyName={currentUser?.name}
         totalSlots={visibleSlots.length}
+        onOpenLecturePlan={onOpenLecturePlan}
+        lecturePlanCount={lecturePlans.length}
+        missedLectureCount={lecturePlans.filter((p) => p.status === 'missed').length}
       />
 
       {/* Faculty Notice: Read-only assigned schedule */}
@@ -289,56 +381,51 @@ export const TimetableModule: React.FC = () => {
         </div>
       )}
 
-      {/* Main View: 5-Day Grid vs Day Focus */}
-      {visibleSlots.length > 0 ? (
-        viewMode === 'grid' ? (
-          <TimetableGrid
-            slots={visibleSlots}
-            onSlotClick={handleSlotClick}
-            onSlotEdit={handleSlotClick}
-            onSlotDelete={handleDeleteSlot}
-            onSlotResize={handleResizeSlot}
-            onSlotMove={handleMoveSlot}
-            onAddAtSlot={handleAddAtSlot}
-            canEdit={canEdit}
-            categoryFilter={selectedCategoryFilter}
-            batchFilter={selectedBatch}
-          />
-        ) : (
-          <TimetableDayView
-            selectedDay={selectedDay}
-            onSelectDay={(day) => setSelectedDay(day)}
-            slots={visibleSlots}
-            onSlotClick={handleSlotClick}
-            onSlotEdit={handleSlotClick}
-            onSlotDelete={handleDeleteSlot}
-            onAddAtSlot={handleAddAtSlot}
-            canEdit={canEdit}
-            categoryFilter={selectedCategoryFilter}
-            batchFilter={selectedBatch}
-          />
-        )
-      ) : (
-        /* Empty State */
-        <div className="bg-white dark:bg-[#2b2b2b] rounded-3xl border border-slate-200 dark:border-[#525252] p-12 text-center space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-[#383838] text-slate-400 flex items-center justify-center mx-auto">
-            <CalendarDays className="w-6 h-6" />
+      {/* Lunch Break Restriction Warning Banner */}
+      <AnimatePresence>
+        {lunchWarning && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 flex items-center justify-between gap-3 text-xs font-bold text-rose-900 dark:text-rose-100"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span>{lunchWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLunchWarning(null)}
+              className="p-1 rounded-lg hover:bg-rose-200/60 dark:hover:bg-rose-900/60 cursor-pointer shrink-0"
+              aria-label="Dismiss lunch break warning"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Info Banner when no classes scheduled yet (grid still renders with Daily Lunch Break 1-2 PM) */}
+      {visibleSlots.length === 0 && (
+        <div className="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+            <span className="font-semibold">
+              {isFaculty
+                ? `No teaching periods assigned to your faculty ID (${currentFacultyId || 'Faculty'}) yet. Daily Lunch Break (${LUNCH_BREAK_LABEL}) is shown across all weekdays.`
+                : `No lectures scheduled yet. Click any open slot outside the mandatory ${LUNCH_BREAK_LABEL} Lunch Break or use the Generator.`}
+            </span>
           </div>
-          <h3 className="text-base font-black text-slate-900 dark:text-white">
-            {isFaculty ? 'No Teaching Periods Assigned Yet' : 'No Scheduled Periods'}
-          </h3>
-          <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            {isFaculty
-              ? `There are no active timetable periods assigned to your faculty ID (${currentFacultyId || 'Faculty'}). Contact Academic Administration to assign your teaching slots.`
-              : 'Add schedule periods or run the timetable generator to assign courses across faculty members.'}
-          </p>
           {isAdmin && (
             <button
               type="button"
               onClick={() => {
                 setEditingSlot({
                   day: 'Monday',
-                  time: '09:00 AM - 10:30 AM',
+                  time: '09:15 AM - 10:45 AM',
+                  startTime: '09:15 AM',
+                  endTime: '10:45 AM',
                   courseCode: '',
                   courseTitle: '',
                   instructor: faculty[0]?.name || 'Faculty Member',
@@ -352,12 +439,41 @@ export const TimetableModule: React.FC = () => {
                 });
                 setIsBlockModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl bg-brand text-white text-xs font-bold hover:bg-brand-hover cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-hover cursor-pointer shrink-0 self-start sm:self-center"
             >
               <span>Add Schedule Period</span>
             </button>
           )}
         </div>
+      )}
+
+      {/* Main View: 5-Day Grid vs Day Focus (Always displays daily 1:00 PM - 2:00 PM Lunch Break) */}
+      {viewMode === 'grid' ? (
+        <TimetableGrid
+          slots={visibleSlots}
+          onSlotClick={handleSlotClick}
+          onSlotEdit={handleSlotClick}
+          onSlotDelete={handleDeleteSlot}
+          onSlotResize={handleResizeSlot}
+          onSlotMove={handleMoveSlot}
+          onAddAtSlot={handleAddAtSlot}
+          canEdit={canEdit}
+          categoryFilter={selectedCategoryFilter}
+          batchFilter={selectedBatch}
+        />
+      ) : (
+        <TimetableDayView
+          selectedDay={selectedDay}
+          onSelectDay={(day) => setSelectedDay(day)}
+          slots={visibleSlots}
+          onSlotClick={handleSlotClick}
+          onSlotEdit={handleSlotClick}
+          onSlotDelete={handleDeleteSlot}
+          onAddAtSlot={handleAddAtSlot}
+          canEdit={canEdit}
+          categoryFilter={selectedCategoryFilter}
+          batchFilter={selectedBatch}
+        />
       )}
 
       {/* Admin Only: Auto-Generator Modal */}

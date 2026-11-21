@@ -32,6 +32,7 @@ import { useERP } from '../../context/ERPContext';
 import { ERPModuleId } from '../../types';
 import { ModularQuickAccess } from './ModularQuickAccess';
 import { DashboardAnalyticsSection } from './DashboardAnalyticsSection';
+import { FacultyDashboardBlocks } from './FacultyDashboardBlocks';
 import { AnimatedCounter } from '../common/DribbbleAnimations';
 import { RightSideModal } from '../common/RightSideModal';
 import {
@@ -162,40 +163,40 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     if (role === 'Faculty') {
       return [
         {
-          id: 'lecture_plan',
-          title: 'Lecture Plan',
+          id: 'todays_lectures',
+          title: "Today's Lectures",
           value: lecturePlans.length,
-          tag: 'Dates & Topics',
-          icon: ClipboardList,
+          tag: 'Scheduled Today',
+          icon: CalendarDays,
           iconColor: 'bg-blue-500/10 text-blue-600 dark:bg-blue-900/40 dark:text-blue-400 border border-blue-500/20',
-          onClick: () => onNavigate('lectureplan'),
+          onClick: () => onNavigate('timetable'),
         },
         {
-          id: 'attendance_registers',
-          title: 'Attendance Registers',
-          value: attendanceRecords.length || 24,
-          tag: 'Lectures Verified',
-          icon: CalendarCheck2,
+          id: 'todays_student_attendance',
+          title: "Today's Student Present & Absent",
+          value: attendanceRecords.length,
+          tag: 'By Semester',
+          icon: Users,
           iconColor: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400 border border-indigo-500/20',
           onClick: () => onNavigate('attendance'),
         },
         {
-          id: 'teaching_periods',
-          title: 'Teaching Periods',
-          value: timetableSlots.length || 14,
-          tag: 'Weekly Sessions',
-          icon: CalendarDays,
+          id: 'faculty_lecture_requests',
+          title: 'Lecture Requests',
+          value: lecturePlans.filter((l) => l.substituteStatus === 'requested').length,
+          tag: 'Accept (✓) / Decline (✕)',
+          icon: ClipboardList,
           iconColor: 'bg-amber-500/10 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400 border border-amber-500/20',
-          onClick: () => onNavigate('timetable'),
+          onClick: () => onNavigate('lectureplan'),
         },
         {
-          id: 'grade_evaluations',
-          title: 'Grade Evaluations',
-          value: results.length || 38,
-          tag: 'Submitted Gradebooks',
-          icon: Award,
+          id: 'lecture_notes',
+          title: 'Lecture Notes',
+          value: courses.length,
+          tag: 'By Subject',
+          icon: BookOpen,
           iconColor: 'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400 border border-emerald-500/20',
-          onClick: () => onNavigate('results'),
+          onClick: () => onNavigate('documents'),
         },
       ];
     }
@@ -991,106 +992,123 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
         {/* LEFT COLUMN: 4 RECTANGLE BLOCKS + TIMETABLE SECTION */}
         <div className="lg:col-span-7 xl:col-span-7 flex flex-col gap-4 relative">
-          {/* FIRST FOUR BLOCKS (TWO UP, TWO DOWN) - REDUCED TO RECTANGLES WITH INCREASED TITLE TEXT */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 relative z-10">
-            {orderedStatBlocks.map((block, idx) => {
-              const Icon = block.icon;
-              const isBeingDragged = draggedBlockId === block.id;
-              const isDragOver = dragOverBlockId === block.id;
+          {/* FIRST FOUR BLOCKS (TWO UP, TWO DOWN) */}
+          {role === 'Faculty' ? (
+            <FacultyDashboardBlocks
+              blockOrder={blockOrder}
+              draggedBlockId={draggedBlockId}
+              dragOverBlockId={dragOverBlockId}
+              onDragStart={(id) => setDraggedBlockId(id)}
+              onDragOver={(id) => setDragOverBlockId(id)}
+              onDragLeave={() => setDragOverBlockId(null)}
+              onDrop={(sourceId, targetId) => handleDrop(sourceId, targetId)}
+              onDragEnd={() => {
+                setDraggedBlockId(null);
+                setDragOverBlockId(null);
+              }}
+              onNavigate={onNavigate}
+            />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 relative z-10">
+              {orderedStatBlocks.map((block, idx) => {
+                const Icon = block.icon;
+                const isBeingDragged = draggedBlockId === block.id;
+                const isDragOver = dragOverBlockId === block.id;
 
-              return (
-                <motion.div
-                  layout
-                  key={block.id}
-                  draggable
-                  onDragStart={(e) => {
-                    try {
-                      e.dataTransfer.setData('text/plain', block.id);
-                    } catch {}
-                    setDraggedBlockId(block.id);
-                  }}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (dragOverBlockId !== block.id) {
-                      setDragOverBlockId(block.id);
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverBlockId === block.id) {
+                return (
+                  <motion.div
+                    layout
+                    key={block.id}
+                    draggable
+                    onDragStart={(e) => {
+                      try {
+                        e.dataTransfer.setData('text/plain', block.id);
+                      } catch {}
+                      setDraggedBlockId(block.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverBlockId !== block.id) {
+                        setDragOverBlockId(block.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverBlockId === block.id) {
+                        setDragOverBlockId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedBlockId) {
+                        handleDrop(draggedBlockId, block.id);
+                      }
+                      setDraggedBlockId(null);
                       setDragOverBlockId(null);
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (draggedBlockId) {
-                      handleDrop(draggedBlockId, block.id);
-                    }
-                    setDraggedBlockId(null);
-                    setDragOverBlockId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggedBlockId(null);
-                    setDragOverBlockId(null);
-                  }}
-                  onClick={block.onClick}
-                  whileHover={{ y: -2 }}
-                  whileTap={{ scale: 0.98 }}
-                  className={cn(
-                    'relative overflow-hidden theme-dashboard-block backdrop-blur-xs rounded-2xl p-4 sm:p-4.5',
-                    'shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer group flex flex-col justify-between min-h-[120px] sm:min-h-[126px]',
-                    isBeingDragged && 'opacity-40 ring-2 ring-brand scale-95',
-                    isDragOver && 'ring-2 ring-brand border-brand bg-brand/5 dark:bg-brand/10'
-                  )}
-                >
-                  {/* Drag Grip Indicator */}
-                  <div className="absolute top-2 right-2 z-20 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                    <span
-                      className="p-1 rounded-lg bg-brand-light/90 dark:bg-[#354146] text-brand-dark dark:text-slate-300 hover:text-brand cursor-grab active:cursor-grabbing shadow-xs"
-                      title="Hold and drag to change position"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <GripVertical className="w-3.5 h-3.5" />
-                    </span>
-                  </div>
-
-                  {/* Top Row: Theme-tinted title */}
-                  <div className="flex items-start justify-between gap-2.5 relative z-10">
-                    <span className="text-sm sm:text-base font-medium text-brand-dark/85 dark:text-[#a3f7bf] tracking-tight leading-snug">
-                      {block.title}
-                    </span>
-                    <div
-                      className={cn(
-                        'w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 shadow-2xs',
-                        block.iconColor
-                      )}
-                    >
-                      <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                    }}
+                    onDragEnd={() => {
+                      setDraggedBlockId(null);
+                      setDragOverBlockId(null);
+                    }}
+                    onClick={block.onClick}
+                    whileHover={{ y: -2 }}
+                    whileTap={{ scale: 0.98 }}
+                    className={cn(
+                      'relative overflow-hidden theme-dashboard-block backdrop-blur-xs rounded-2xl p-4 sm:p-4.5',
+                      'shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer group flex flex-col justify-between min-h-[120px] sm:min-h-[126px]',
+                      isBeingDragged && 'opacity-40 ring-2 ring-brand scale-95',
+                      isDragOver && 'ring-2 ring-brand border-brand bg-brand/5 dark:bg-brand/10'
+                    )}
+                  >
+                    {/* Drag Grip Indicator */}
+                    <div className="absolute top-2 right-2 z-20 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                      <span
+                        className="p-1 rounded-lg bg-brand-light/90 dark:bg-[#354146] text-brand-dark dark:text-slate-300 hover:text-brand cursor-grab active:cursor-grabbing shadow-xs"
+                        title="Hold and drag to change position"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </span>
                     </div>
-                  </div>
 
-                  {/* Middle: Bold Metric */}
-                  <div className="my-1 relative z-10">
-                    <p className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight tabular-nums">
-                      <AnimatedCounter
-                        value={block.value}
-                        prefix={block.prefix}
-                        suffix={block.suffix}
-                        decimals={block.decimals}
-                      />
-                    </p>
-                  </div>
+                    {/* Top Row: Theme-tinted title */}
+                    <div className="flex items-start justify-between gap-2.5 relative z-10">
+                      <span className="text-sm sm:text-base font-medium text-brand-dark/85 dark:text-[#a3f7bf] tracking-tight leading-snug">
+                        {block.title}
+                      </span>
+                      <div
+                        className={cn(
+                          'w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 shadow-2xs',
+                          block.iconColor
+                        )}
+                      >
+                        <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </div>
+                    </div>
 
-                  {/* Bottom: Divider line + Label */}
-                  <div className="flex items-center justify-between text-xs text-brand-dark/75 dark:text-[#a3f7bf] pt-1.5 border-t border-brand/20 dark:border-[#55666d] relative z-10">
-                    <span className="font-medium text-brand-dark/75 dark:text-[#a3f7bf] text-[11px] sm:text-xs">
-                      {block.tag}
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-brand/70 dark:text-[#a3f7bf] group-hover:text-brand-dark dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
-                  </div>
-                </motion.div>
-              );
-            })}
-          </div>
+                    {/* Middle: Bold Metric */}
+                    <div className="my-1 relative z-10">
+                      <p className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight tabular-nums">
+                        <AnimatedCounter
+                          value={block.value}
+                          prefix={block.prefix}
+                          suffix={block.suffix}
+                          decimals={block.decimals}
+                        />
+                      </p>
+                    </div>
+
+                    {/* Bottom: Divider line + Label */}
+                    <div className="flex items-center justify-between text-xs text-brand-dark/75 dark:text-[#a3f7bf] pt-1.5 border-t border-brand/20 dark:border-[#55666d] relative z-10">
+                      <span className="font-medium text-brand-dark/75 dark:text-[#a3f7bf] text-[11px] sm:text-xs">
+                        {block.tag}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-brand/70 dark:text-[#a3f7bf] group-hover:text-brand-dark dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          )}
 
           {/* TIMETABLE SECTION - Placed directly below the 4 blocks, ends till Quick Access */}
           <div className="theme-section-card rounded-3xl p-4.5 sm:p-5 shadow-xs flex flex-col justify-between space-y-3.5 flex-1 relative z-10 overflow-hidden">

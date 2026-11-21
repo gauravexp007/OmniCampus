@@ -27,6 +27,7 @@ service cloud.firestore {
           'id',
           'serialNo',
           'date',
+          'timeSlot',
           'topicName',
           'courseCode',
           'courseTitle',
@@ -39,6 +40,19 @@ service cloud.firestore {
           'facultyUid',
           'facultyName',
           'facultyEmail',
+          'substituteStatus',
+          'substituteRequestedAt',
+          'substituteReason',
+          'substituteFacultyUid',
+          'substituteFacultyId',
+          'substituteFacultyName',
+          'substituteFacultyEmail',
+          'substituteAcceptedAt',
+          'substituteAcknowledged',
+          'substituteAcknowledgedAt',
+          'takenByFacultyUid',
+          'takenByFacultyName',
+          'takenByFacultyEmail',
           'createdAt',
           'updatedAt'
         ])
@@ -49,6 +63,7 @@ service cloud.firestore {
         && data.facultyName is string && data.facultyName.size() > 0 && data.facultyName.size() <= 150
         && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
         && (!('serialNo' in data) || data.serialNo is number)
+        && (!('timeSlot' in data) || (data.timeSlot is string && data.timeSlot.size() <= 64))
         && (!('courseCode' in data) || (data.courseCode is string && data.courseCode.size() <= 64))
         && (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 200))
         && (!('semester' in data) || (data.semester is number && data.semester >= 1 && data.semester <= 12))
@@ -58,6 +73,19 @@ service cloud.firestore {
         && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
         && (!('facultyUid' in data) || (data.facultyUid is string && data.facultyUid.size() <= 128))
         && (!('facultyEmail' in data) || (data.facultyEmail is string && data.facultyEmail.size() <= 160))
+        && (!('substituteStatus' in data) || data.substituteStatus in ['none', 'requested', 'accepted'])
+        && (!('substituteRequestedAt' in data) || (data.substituteRequestedAt is string && data.substituteRequestedAt.size() <= 64))
+        && (!('substituteReason' in data) || (data.substituteReason is string && data.substituteReason.size() <= 1000))
+        && (!('substituteFacultyUid' in data) || (data.substituteFacultyUid is string && data.substituteFacultyUid.size() <= 128))
+        && (!('substituteFacultyId' in data) || (data.substituteFacultyId is string && data.substituteFacultyId.size() <= 64))
+        && (!('substituteFacultyName' in data) || (data.substituteFacultyName is string && data.substituteFacultyName.size() <= 150))
+        && (!('substituteFacultyEmail' in data) || (data.substituteFacultyEmail is string && data.substituteFacultyEmail.size() <= 160))
+        && (!('substituteAcceptedAt' in data) || (data.substituteAcceptedAt is string && data.substituteAcceptedAt.size() <= 64))
+        && (!('substituteAcknowledged' in data) || data.substituteAcknowledged is bool)
+        && (!('substituteAcknowledgedAt' in data) || (data.substituteAcknowledgedAt is string && data.substituteAcknowledgedAt.size() <= 64))
+        && (!('takenByFacultyUid' in data) || (data.takenByFacultyUid is string && data.takenByFacultyUid.size() <= 128))
+        && (!('takenByFacultyName' in data) || (data.takenByFacultyName is string && data.takenByFacultyName.size() <= 150))
+        && (!('takenByFacultyEmail' in data) || (data.takenByFacultyEmail is string && data.takenByFacultyEmail.size() <= 160))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -189,12 +217,54 @@ service cloud.firestore {
       allow create, update, delete: if isAuthenticated();
     }
 
-    // Lecture Plans Collection (Visible to Students, Faculty, Admin; only Faculty can create, edit, or delete)
+    function isLecturePlanOwner(data) {
+      return ('facultyUid' in data && data.facultyUid == request.auth.uid)
+        || (!('facultyUid' in data) && ('facultyEmail' in data) && data.facultyEmail == request.auth.token.email)
+        || (!('facultyUid' in data) && !('facultyEmail' in data));
+    }
+
+    function isValidSubstituteAcceptance(existingData, newData) {
+      return ('substituteStatus' in existingData)
+        && existingData.substituteStatus == 'requested'
+        && ('substituteStatus' in newData)
+        && newData.substituteStatus == 'accepted'
+        && ('substituteFacultyUid' in newData)
+        && newData.substituteFacultyUid == request.auth.uid
+        && newData.facultyName == existingData.facultyName
+        && newData.date == existingData.date
+        && newData.topicName == existingData.topicName;
+    }
+
+    function isAssignedSubstituteUpdate(existingData, newData) {
+      return ('substituteStatus' in existingData)
+        && existingData.substituteStatus == 'accepted'
+        && ('substituteFacultyUid' in existingData)
+        && existingData.substituteFacultyUid == request.auth.uid
+        && ('substituteStatus' in newData)
+        && newData.substituteStatus == 'accepted'
+        && ('substituteFacultyUid' in newData)
+        && newData.substituteFacultyUid == request.auth.uid
+        && newData.facultyName == existingData.facultyName;
+    }
+
+    // Lecture Plans Collection (Isolated per-faculty editing; Admin & Students read; Faculty can accept open replacements)
     match /lecture_plans/{planId} {
       allow read: if isAuthenticated();
-      allow create: if isFaculty() && isValidId(planId) && isValidLecturePlan(request.resource.data);
-      allow update: if isFaculty() && isValidId(planId) && isValidLecturePlan(request.resource.data);
-      allow delete: if isFaculty() && isValidId(planId);
+      allow create: if isFaculty()
+        && isValidId(planId)
+        && isValidLecturePlan(request.resource.data)
+        && (!('facultyUid' in request.resource.data) || request.resource.data.facultyUid == request.auth.uid);
+      allow update: if isFaculty()
+        && isValidId(planId)
+        && isValidLecturePlan(request.resource.data)
+        && (
+          isLecturePlanOwner(resource.data)
+          || isValidSubstituteAcceptance(resource.data, request.resource.data)
+          || isAssignedSubstituteUpdate(resource.data, request.resource.data)
+        );
+      allow delete: if isFaculty()
+        && isValidId(planId)
+        && isLecturePlanOwner(resource.data);
     }
 
     // System Credentials Collection (Protected Database Storage)

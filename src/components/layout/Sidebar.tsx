@@ -23,7 +23,6 @@ import {
   ShieldCheck,
   TrendingUp,
   Bell,
-  ClipboardList,
 } from 'lucide-react';
 import { ERPModuleId, UserRole } from '../../types';
 import { cn } from '../../lib/utils';
@@ -57,7 +56,6 @@ export const navItems: NavItem[] = [
   { id: 'faculty', label: 'Faculty Directory', icon: Users, category: 'frontdesk', roles: ['Admin'] },
   
   { id: 'academics', label: 'Academics & Syllabus', icon: BookOpen, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'lectureplan', label: 'Lecture Plan', icon: ClipboardList, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
   { id: 'timetable', label: 'Class Timetable', icon: CalendarDays, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
   { id: 'attendance', label: 'Attendance Register', icon: CalendarCheck2, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
   { id: 'exams', label: 'Examinations', icon: FileSpreadsheet, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
@@ -239,7 +237,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="space-y-1 overflow-hidden">
                 {items.map((item) => {
                   const Icon = item.icon;
-                  const isActive = currentModule === item.id;
+                  const isActive =
+                    currentModule === item.id ||
+                    (item.id === 'timetable' && currentModule === 'lectureplan');
 
                   return (
                     <motion.button

@@ -162,11 +162,11 @@ function ERPAppContent() {
       case 'academics':
         return <AcademicsModule />;
       case 'lectureplan':
-        return <LecturePlanModule />;
+        return <LecturePlanModule onBackToTimetable={() => handleSelectModule('timetable')} />;
       case 'attendance':
         return <AttendanceModule />;
       case 'timetable':
-        return <TimetableModule />;
+        return <TimetableModule onOpenLecturePlan={() => handleSelectModule('lectureplan')} />;
       case 'exams':
         return <ExamsModule />;
       case 'results':

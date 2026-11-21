@@ -10,6 +10,7 @@ import {
   Palette,
   Check,
   BookOpen,
+  Lock,
 } from 'lucide-react';
 import { TimetableSlot, FacultyMember } from '../../types';
 import { RightSideModal } from '../common/RightSideModal';
@@ -17,8 +18,13 @@ import {
   TimetableDay,
   TIMETABLE_DAYS,
   PASTEL_PALETTES,
+  CLASS_DAY_START_MIN,
+  CLASS_HOURS_LABEL,
   formatMinutesToTime,
   parseSingleTimeString,
+  overlapsLunchBreak,
+  isWithinClassHours,
+  LUNCH_BREAK_LABEL,
 } from './TimetableTypes';
 import { InteractiveClockPicker } from './InteractiveClockPicker';
 import { FacultySearchSelector } from '../common/FacultySearchSelector';
@@ -68,7 +74,7 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
       const parts = initialSlot.time.split('-');
       if (parts[0]) return parseSingleTimeString(parts[0]);
     }
-    return 9 * 60; // 09:00 AM default
+    return CLASS_DAY_START_MIN; // 09:15 AM default
   });
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -149,9 +155,15 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
     return sameFaculty || sameRoom;
   });
 
+  // Mandatory Lunch Break overlap validation (01:00 PM - 02:00 PM strictly blocked)
+  const isLunchBreakConflict = overlapsLunchBreak(startTimeMinutes, endTimeMinutes);
+  // Official Class Hours validation (strictly 09:15 AM - 04:45 PM)
+  const isOutsideClassHours = !isWithinClassHours(startTimeMinutes, endTimeMinutes);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!courseTitle.trim()) return;
+    if (isLunchBreakConflict || isOutsideClassHours) return;
 
     const matchedFaculty = facultyList.find((f) => f.employeeId === selectedFacultyId);
 
@@ -387,6 +399,32 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
             </div>
           </div>
 
+          {/* Mandatory Lunch Break Restriction Alert (Blocking) */}
+          {isLunchBreakConflict && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-300 dark:border-rose-700 flex items-start gap-2.5 text-xs text-rose-900 dark:text-rose-100">
+              <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-extrabold">Lunch Break Slot Restricted ({LUNCH_BREAK_LABEL})</p>
+                <p className="text-[11px] text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed">
+                  No lecture or session can be assigned between 1:00 PM and 2:00 PM. Please select a morning slot ending by 1:00 PM or an afternoon slot starting at or after 2:00 PM.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Class Hours Restriction Alert (Blocking) */}
+          {isOutsideClassHours && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-300 dark:border-rose-700 flex items-start gap-2.5 text-xs text-rose-900 dark:text-rose-100">
+              <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-extrabold">Outside Class Hours ({CLASS_HOURS_LABEL})</p>
+                <p className="text-[11px] text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed">
+                  Classes can only be scheduled starting at or after 09:15 AM and ending by 04:45 PM.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Clash Notice if any */}
           {conflictingSlot && (
             <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -448,9 +486,16 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-2xl bg-brand hover:bg-brand-hover text-white text-xs font-black shadow-sm transition-all cursor-pointer"
+                disabled={isLunchBreakConflict || isOutsideClassHours}
+                className="px-6 py-2.5 rounded-2xl bg-brand hover:bg-brand-hover disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-black shadow-sm transition-all cursor-pointer"
               >
-                {isEditing ? 'Save Changes' : 'Assign to Schedule'}
+                {isLunchBreakConflict
+                  ? 'Blocked (Lunch Break)'
+                  : isOutsideClassHours
+                  ? 'Outside Class Hours'
+                  : isEditing
+                  ? 'Save Changes'
+                  : 'Assign to Schedule'}
               </button>
             </div>
           </div>

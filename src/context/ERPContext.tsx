@@ -1504,10 +1504,24 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Lecture Plan Actions (Faculty-only create/edit/delete; persisted to Firestore)
   const sanitizeFirestoreDoc = (obj: Record<string, unknown>) => stripUndefinedDeep(obj);
 
+  const getLocalTodayIso = (): string => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const isPastLectureDate = (isoDate?: string): boolean => {
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate.trim())) return false;
+    return isoDate.trim() < getLocalTodayIso();
+  };
+
   const addLecturePlan = async (
     itemData: Omit<LecturePlanItem, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<LecturePlanItem | null> => {
     if (role !== 'Faculty') return null;
+    if (isPastLectureDate(itemData.date)) return null;
 
     const nowIso = new Date().toISOString();
     const id = itemData.id || `lp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1515,6 +1529,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id,
       serialNo: itemData.serialNo ?? lecturePlans.length + 1,
       date: itemData.date,
+      timeSlot: itemData.timeSlot?.trim() || undefined,
       topicName: itemData.topicName.trim(),
       courseCode: itemData.courseCode?.trim() || undefined,
       courseTitle: itemData.courseTitle?.trim() || undefined,
@@ -1527,6 +1542,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       facultyUid: itemData.facultyUid || firebaseUser?.uid || undefined,
       facultyName: itemData.facultyName?.trim() || currentUser.name || 'Faculty Member',
       facultyEmail: itemData.facultyEmail?.trim() || currentUser.email || undefined,
+      substituteStatus: itemData.substituteStatus || 'none',
+      substituteRequestedAt: itemData.substituteRequestedAt || undefined,
+      substituteReason: itemData.substituteReason?.trim() || undefined,
+      substituteFacultyUid: itemData.substituteFacultyUid || undefined,
+      substituteFacultyId: itemData.substituteFacultyId || undefined,
+      substituteFacultyName: itemData.substituteFacultyName?.trim() || undefined,
+      substituteFacultyEmail: itemData.substituteFacultyEmail?.trim() || undefined,
+      substituteAcceptedAt: itemData.substituteAcceptedAt || undefined,
+      substituteAcknowledged: itemData.substituteAcknowledged,
+      substituteAcknowledgedAt: itemData.substituteAcknowledgedAt || undefined,
+      takenByFacultyUid: itemData.takenByFacultyUid || undefined,
+      takenByFacultyName: itemData.takenByFacultyName?.trim() || undefined,
+      takenByFacultyEmail: itemData.takenByFacultyEmail?.trim() || undefined,
       createdAt: itemData.createdAt || nowIso,
       updatedAt: nowIso,
     };
@@ -1543,18 +1571,59 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const isLectureOwner = (item: LecturePlanItem): boolean => {
+    const myUid = (firebaseUser?.uid || currentUser.uid || '').trim();
+    const myEmail = (firebaseUser?.email || currentUser.email || '').trim().toLowerCase();
+    const myName = (currentUser.name || '').trim().toLowerCase();
+    if (item.facultyUid && myUid && item.facultyUid === myUid) return true;
+    if (item.facultyEmail && myEmail && item.facultyEmail.trim().toLowerCase() === myEmail) return true;
+    if (!item.facultyUid && item.facultyName && myName && item.facultyName.trim().toLowerCase() === myName) return true;
+    return false;
+  };
+
+  const isLectureSubstitute = (item: LecturePlanItem): boolean => {
+    if (item.substituteStatus !== 'accepted') return false;
+    const myUid = (firebaseUser?.uid || currentUser.uid || '').trim();
+    const myEmail = (firebaseUser?.email || currentUser.email || '').trim().toLowerCase();
+    const myName = (currentUser.name || '').trim().toLowerCase();
+    if (item.substituteFacultyUid && myUid && item.substituteFacultyUid === myUid) return true;
+    if (item.substituteFacultyEmail && myEmail && item.substituteFacultyEmail.trim().toLowerCase() === myEmail) return true;
+    if (!item.substituteFacultyUid && item.substituteFacultyName && myName && item.substituteFacultyName.trim().toLowerCase() === myName) return true;
+    return false;
+  };
+
   const updateLecturePlan = async (id: string, updates: Partial<LecturePlanItem>): Promise<void> => {
     if (role !== 'Faculty') return;
 
     const existing = lecturePlans.find((p) => p.id === id);
     if (!existing) return;
 
+    // Past-dated lectures are strictly immutable; also block moving a lecture to a past date
+    if (isPastLectureDate(existing.date) || (updates.date && isPastLectureDate(updates.date))) {
+      return;
+    }
+
+    const ownerAccess = isLectureOwner(existing);
+    const acceptingOpenRequest =
+      existing.substituteStatus === 'requested' && updates.substituteStatus === 'accepted';
+    const substituteUpdating = isLectureSubstitute(existing);
+
+    // Strictly prevent one faculty from modifying another faculty's lecture plan
+    // except when accepting an open replacement request or updating a replacement they accepted.
+    if (!ownerAccess && !acceptingOpenRequest && !substituteUpdating) {
+      return;
+    }
+
     const merged: LecturePlanItem = {
       ...existing,
       ...updates,
       id: existing.id,
       createdAt: existing.createdAt || new Date().toISOString(),
-      facultyName: updates.facultyName || existing.facultyName || currentUser.name || 'Faculty Member',
+      facultyName: ownerAccess
+        ? updates.facultyName || existing.facultyName || currentUser.name || 'Faculty Member'
+        : existing.facultyName,
+      facultyUid: existing.facultyUid || (ownerAccess ? firebaseUser?.uid || currentUser.uid || undefined : undefined),
+      facultyEmail: existing.facultyEmail || (ownerAccess ? currentUser.email || undefined : undefined),
       updatedAt: new Date().toISOString(),
     };
 
@@ -1566,11 +1635,36 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (merged.status !== 'completed') {
       delete merged.completedAt;
     }
+    if (!merged.timeSlot) delete merged.timeSlot;
     if (!merged.courseCode) delete merged.courseCode;
     if (!merged.courseTitle) delete merged.courseTitle;
     if (!merged.department) delete merged.department;
     if (!merged.facultyEmail) delete merged.facultyEmail;
     if (!merged.facultyUid) delete merged.facultyUid;
+    if (!merged.substituteStatus) delete merged.substituteStatus;
+    if (merged.substituteStatus === 'none') {
+      delete merged.substituteRequestedAt;
+      delete merged.substituteReason;
+      delete merged.substituteFacultyUid;
+      delete merged.substituteFacultyId;
+      delete merged.substituteFacultyName;
+      delete merged.substituteFacultyEmail;
+      delete merged.substituteAcceptedAt;
+      delete merged.substituteAcknowledged;
+      delete merged.substituteAcknowledgedAt;
+    } else {
+      if (!merged.substituteRequestedAt) delete merged.substituteRequestedAt;
+      if (!merged.substituteReason) delete merged.substituteReason;
+      if (!merged.substituteFacultyUid) delete merged.substituteFacultyUid;
+      if (!merged.substituteFacultyId) delete merged.substituteFacultyId;
+      if (!merged.substituteFacultyName) delete merged.substituteFacultyName;
+      if (!merged.substituteFacultyEmail) delete merged.substituteFacultyEmail;
+      if (!merged.substituteAcceptedAt) delete merged.substituteAcceptedAt;
+      if (!merged.substituteAcknowledgedAt) delete merged.substituteAcknowledgedAt;
+    }
+    if (!merged.takenByFacultyUid) delete merged.takenByFacultyUid;
+    if (!merged.takenByFacultyName) delete merged.takenByFacultyName;
+    if (!merged.takenByFacultyEmail) delete merged.takenByFacultyEmail;
 
     const cleanPayload = sanitizeFirestoreDoc(merged as unknown as Record<string, unknown>) as unknown as LecturePlanItem;
     setLecturePlans((prev) => prev.map((p) => (p.id === id ? cleanPayload : p)));
@@ -1584,6 +1678,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteLecturePlan = async (id: string): Promise<void> => {
     if (role !== 'Faculty') return;
+
+    const existing = lecturePlans.find((p) => p.id === id);
+    if (existing && (!isLectureOwner(existing) || isPastLectureDate(existing.date))) return;
 
     setLecturePlans((prev) => prev.filter((p) => p.id !== id));
     try {
