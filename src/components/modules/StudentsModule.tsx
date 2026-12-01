@@ -220,7 +220,7 @@ export const StudentsModule: React.FC = () => {
           )}
 
           {/* DEDICATED PRIMARY ADD STUDENT BUTTON - Uniquely Identifiable with Emerald High-Contrast Theme */}
-          {(role === 'Admin' || role === 'Faculty') && (
+          {(role === 'Admin' || role === 'Faculty' || role === 'Director') && (
             <button
               id="add-student-btn"
               onClick={() => setIsAddModalOpen(true)}
@@ -414,7 +414,7 @@ export const StudentsModule: React.FC = () => {
                           <span>360° Overview</span>
                         </button>
 
-                        {(role === 'Admin' || role === 'Faculty') && (
+                        {(role === 'Admin' || role === 'Faculty' || role === 'Director') && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -447,7 +447,7 @@ export const StudentsModule: React.FC = () => {
               ? 'No students match your active search or filter criteria.'
               : 'There are no students registered yet in the campus database.'}
           </p>
-          {(role === 'Admin' || role === 'Faculty') && (
+          {(role === 'Admin' || role === 'Faculty' || role === 'Director') && (
             <button
               onClick={() => setIsAddModalOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md cursor-pointer"
@@ -460,7 +460,7 @@ export const StudentsModule: React.FC = () => {
       )}
 
       {/* PERSISTENT FLOATING QUICK ADD BUTTON (Never get lost in long tables) */}
-      {(role === 'Admin' || role === 'Faculty') && (
+      {(role === 'Admin' || role === 'Faculty' || role === 'Director') && (
         <button
           onClick={() => setIsAddModalOpen(true)}
           className="fixed bottom-6 right-6 z-40 flex items-center gap-2 px-4 py-3 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xl shadow-emerald-950/30 hover:scale-105 active:scale-95 transition-all cursor-pointer border-2 border-white/20"
@@ -893,7 +893,7 @@ export const StudentsModule: React.FC = () => {
             {/* Modal Bottom Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-[#373e4b]">
               <div className="flex items-center gap-2">
-                {(role === 'Admin' || role === 'Faculty') && (
+                {(role === 'Admin' || role === 'Faculty' || role === 'Director') && (
                   <button
                     type="button"
                     onClick={() => handleToggleFeeStatus(selectedStudent)}

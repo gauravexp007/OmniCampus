@@ -313,7 +313,7 @@ export const DocumentsModule: React.FC = () => {
     let list: DocumentRecord[] = [];
     if (role === 'Student') {
       list = studentIssuedDocs;
-    } else if (role === 'Faculty') {
+    } else if (role === 'Faculty' || role === 'Director') {
       if (activeFilter === 'issued_to_students') {
         list = facultyIssuedToStudentsDocs;
       } else {
@@ -387,7 +387,7 @@ export const DocumentsModule: React.FC = () => {
 
   const vaultTotalCount = useMemo(() => {
     if (role === 'Student') return myPersonalFiles.length + studentIssuedDocs.length;
-    if (role === 'Faculty') return myPersonalFiles.length + facultyAdminIssuedDocs.length;
+    if (role === 'Faculty' || role === 'Director') return myPersonalFiles.length + facultyAdminIssuedDocs.length;
     return myPersonalFiles.length + nonAcademicDocuments.length;
   }, [role, myPersonalFiles.length, studentIssuedDocs.length, facultyAdminIssuedDocs.length, nonAcademicDocuments.length]);
 
@@ -580,7 +580,7 @@ export const DocumentsModule: React.FC = () => {
         categoryGroup: 'official',
         requester: requesterLabel,
         issuedDate: new Date().toISOString().split('T')[0],
-        verifiedBy: role === 'Admin' ? 'Office of Administration' : `Faculty · ${currentUser.name}`,
+        verifiedBy: role === 'Admin' ? 'Office of Administration' : `${role} · ${currentUser.name}`,
         digitalSealHash: `0x${hashSeed}`,
         status: 'Issued & Blockchain Verified',
         targetAudience: issueForm.targetAudience,
@@ -658,9 +658,9 @@ export const DocumentsModule: React.FC = () => {
 
   const canDeleteIssuedDoc = (docItem: DocumentRecord) => {
     if (role === 'Admin') return true;
-    if (role === 'Faculty') {
+    if (role === 'Faculty' || role === 'Director') {
       return (
-        docItem.issuedByRole === 'Faculty' &&
+        (docItem.issuedByRole === 'Faculty' || docItem.issuedByRole === 'Director') &&
         (docItem.uploadedByUid === firebaseUser?.uid ||
           normalizeStr(docItem.issuedByName) === normalizeStr(currentUser.name))
       );
@@ -676,7 +676,7 @@ export const DocumentsModule: React.FC = () => {
         { id: 'issued', label: 'Issued Documents', count: studentIssuedDocs.length },
       ];
     }
-    if (role === 'Faculty') {
+    if (role === 'Faculty' || role === 'Director') {
       return [
         {
           id: 'all',
@@ -755,7 +755,7 @@ export const DocumentsModule: React.FC = () => {
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>{role === 'Faculty' ? 'Issue to Student' : 'Issue Document'}</span>
+              <span>{role === 'Faculty' || role === 'Director' ? 'Issue to Student' : 'Issue Document'}</span>
             </button>
           )}
         </div>
@@ -974,7 +974,7 @@ export const DocumentsModule: React.FC = () => {
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 {role === 'Student'
                   ? 'Issued Documents (Admit Cards, Forms & Certificates)'
-                  : role === 'Faculty'
+                  : role === 'Faculty' || role === 'Director'
                     ? activeFilter === 'issued_to_students'
                       ? 'Documents Issued to Students'
                       : 'Admin Issued Documents (Salary Notices, Forms & Notices)'
@@ -1105,7 +1105,7 @@ export const DocumentsModule: React.FC = () => {
               <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
                 {role === 'Student'
                   ? 'No Issued Documents for Your Profile'
-                  : role === 'Faculty' && activeFilter !== 'issued_to_students'
+                  : (role === 'Faculty' || role === 'Director') && activeFilter !== 'issued_to_students'
                     ? 'No Faculty Documents Issued by Admin'
                     : 'No Issued Documents Found'}
               </h4>
@@ -1116,7 +1116,7 @@ export const DocumentsModule: React.FC = () => {
                   className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{role === 'Faculty' ? 'Issue Document to Student' : 'Issue Document'}</span>
+                  <span>{role === 'Faculty' || role === 'Director' ? 'Issue Document to Student' : 'Issue Document'}</span>
                 </button>
               )}
             </div>
@@ -1252,7 +1252,7 @@ export const DocumentsModule: React.FC = () => {
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {role === 'Faculty' ? 'Issue Document to Student' : 'Issue Official Document'}
+                  {role === 'Faculty' || role === 'Director' ? 'Issue Document to Student' : 'Issue Official Document'}
                 </h3>
                 <button
                   type="button"

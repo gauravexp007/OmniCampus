@@ -40,7 +40,7 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ initialAssignedFac
   } = useERP();
 
   const isAdmin = role === 'Admin';
-  const isFaculty = role === 'Faculty';
+  const isFaculty = role === 'Faculty' || role === 'Director';
   const facultyId = currentUser?.idNumber || currentUser?.employeeId || '';
 
   // Filter state

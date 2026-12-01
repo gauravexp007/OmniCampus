@@ -25,16 +25,16 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
   const isPM = currentHour24 >= 12;
   const currentHour12 = currentHour24 % 12 === 0 ? 12 : currentHour24 % 12;
 
-  // Standard university lecture slots (strictly 09:15 AM - 04:45 PM, excluding 01:00 PM - 02:00 PM Lunch Break)
-  const quickClassSlots = [
-    { label: '09:15 AM - 10:45 AM', startMin: 9 * 60 + 15, dur: 90 },
+  // Standard university lecture slots (strictly 1 hour or 2 hours within 09:15 AM - 04:45 PM, excluding 01:00 PM - 02:00 PM Lunch Break)
+  const quickClassSlots: { label: string; startMin: number; dur: 60 | 120 }[] = [
     { label: '09:15 AM - 10:15 AM', startMin: 9 * 60 + 15, dur: 60 },
-    { label: '10:45 AM - 12:15 PM', startMin: 10 * 60 + 45, dur: 90 },
-    { label: '11:30 AM - 01:00 PM', startMin: 11 * 60 + 30, dur: 90 },
+    { label: '09:15 AM - 11:15 AM', startMin: 9 * 60 + 15, dur: 120 },
+    { label: '10:15 AM - 11:15 AM', startMin: 10 * 60 + 15, dur: 60 },
+    { label: '11:00 AM - 01:00 PM', startMin: 11 * 60, dur: 120 },
     { label: '12:00 PM - 01:00 PM', startMin: 12 * 60, dur: 60 },
-    { label: '02:00 PM - 03:30 PM', startMin: 14 * 60, dur: 90 },
+    { label: '02:00 PM - 03:00 PM', startMin: 14 * 60, dur: 60 },
     { label: '02:00 PM - 04:00 PM', startMin: 14 * 60, dur: 120 },
-    { label: '03:15 PM - 04:45 PM', startMin: 15 * 60 + 15, dur: 90 },
+    { label: '03:45 PM - 04:45 PM', startMin: 15 * 60 + 45, dur: 60 },
   ];
 
   // Standard lecture starting hours within 09:15 AM - 04:45 PM (1:00 PM locked for daily Lunch Break)
@@ -95,7 +95,7 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
                 Scheduled Class Period
               </span>
               <span className="font-mono text-[10px] font-black bg-brand/10 text-brand px-2 py-0.5 rounded-md">
-                {durationMinutes} mins
+                {durationMinutes === 120 ? '2 Hours' : '1 Hour'} ({durationMinutes}m)
               </span>
             </div>
             <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white font-mono flex items-center gap-1.5 mt-0.5">
@@ -106,20 +106,23 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
           </div>
         </div>
 
-        {/* Slot Duration Chips */}
+        {/* Slot Duration Chips (Strictly 1 Hour or 2 Hours) */}
         <div className="flex items-center gap-1 bg-white dark:bg-[#252525] p-1 rounded-2xl border border-slate-200 dark:border-[#525252] shrink-0">
-          {[45, 60, 90, 120, 150].map((dur) => (
+          {([
+            { dur: 60, label: '1 Hour' },
+            { dur: 120, label: '2 Hours' },
+          ] as const).map(({ dur, label }) => (
             <button
               key={dur}
               type="button"
               onClick={() => onChangeDuration(dur)}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 durationMinutes === dur
                   ? 'bg-brand text-white shadow-xs font-black'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {dur}m
+              {label}
             </button>
           ))}
         </div>
@@ -130,7 +133,7 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
         <div className="flex items-center gap-1.5 mb-2">
           <Zap className="w-3.5 h-3.5 text-amber-500" />
           <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-            Quick 1-Click Class Time Slots
+            Quick 1-Click Class Time Slots (1 Hr / 2 Hrs)
           </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -144,13 +147,20 @@ export const InteractiveClockPicker: React.FC<InteractiveClockPickerProps> = ({
                   onChangeStartTime(slot.startMin);
                   onChangeDuration(slot.dur);
                 }}
-                className={`py-2 px-2 text-xs font-mono font-bold rounded-xl transition-all cursor-pointer border text-center ${
+                className={`py-2 px-2 text-xs font-mono font-bold rounded-xl transition-all cursor-pointer border text-center flex flex-col items-center gap-0.5 ${
                   isMatch
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 border-slate-900 dark:border-white shadow-xs font-black'
                     : 'bg-white dark:bg-[#282828] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-[#525252] hover:border-brand hover:text-brand'
                 }`}
               >
-                {slot.label}
+                <span>{slot.label}</span>
+                <span
+                  className={`text-[10px] font-sans font-extrabold ${
+                    isMatch ? 'opacity-85' : 'text-slate-400 dark:text-slate-400'
+                  }`}
+                >
+                  {slot.dur === 120 ? '2 Hours' : '1 Hour'}
+                </span>
               </button>
             );
           })}

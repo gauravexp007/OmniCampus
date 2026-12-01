@@ -88,30 +88,31 @@ export const FacultyAttendanceRegister: React.FC = () => {
   const [venue, setVenue] = useState<string>('Turing Hall 301');
 
   // Assigned Faculty selection (Admin can select any registered Faculty by unique ID)
+  const isStaffSelfMarker = role === 'Faculty' || role === 'Director';
   const [assignedFacultyId, setAssignedFacultyId] = useState<string>(() => {
-    if (role === 'Faculty') {
-      return currentUser?.idNumber || currentUser?.employeeId || '';
+    if (role === 'Faculty' || role === 'Director') {
+      return currentUser?.idNumber || (currentUser as any)?.employeeId || '';
     }
     return faculty[0]?.employeeId || '';
   });
 
   useEffect(() => {
-    if (role === 'Faculty') {
-      const myId = currentUser?.idNumber || currentUser?.employeeId || '';
+    if (isStaffSelfMarker) {
+      const myId = currentUser?.idNumber || (currentUser as any)?.employeeId || '';
       if (myId) setAssignedFacultyId(myId);
     } else if (role === 'Admin') {
       if (!assignedFacultyId && faculty.length > 0) {
         setAssignedFacultyId(faculty[0].employeeId);
       }
     }
-  }, [role, currentUser, faculty, assignedFacultyId]);
+  }, [role, isStaffSelfMarker, currentUser, faculty, assignedFacultyId]);
 
   const currentAssignedFaculty = useMemo(() => {
-    if (role === 'Faculty') {
+    if (isStaffSelfMarker) {
       return {
         id: currentUser?.uid || 'fac-user',
-        employeeId: currentUser?.idNumber || currentUser?.employeeId || 'FAC-2026-ACTIVE',
-        name: currentUser?.name || 'Faculty Member',
+        employeeId: currentUser?.idNumber || (currentUser as any)?.employeeId || (role === 'Director' ? 'DIR-2026-ACTIVE' : 'FAC-2026-ACTIVE'),
+        name: currentUser?.name || (role === 'Director' ? 'Director' : 'Faculty Member'),
         department: currentUser?.department || 'Computer Science & AI',
       };
     }
@@ -125,7 +126,7 @@ export const FacultyAttendanceRegister: React.FC = () => {
         department: 'Academics',
       }
     );
-  }, [role, currentUser, faculty, assignedFacultyId]);
+  }, [role, isStaffSelfMarker, currentUser, faculty, assignedFacultyId]);
 
   // Past date check: past dates can be viewed only and cannot be edited
   const isPastDate = selectedDate < todayStr;

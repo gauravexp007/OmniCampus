@@ -52,6 +52,17 @@ export const loginProfiles: Record<UserRole, UserProfile> = {
     unreadNotifications: 3,
     idNumber: 'ADM-2026-001',
   },
+  Director: {
+    name: 'Dr. Academic Director',
+    role: 'Director',
+    email: 'director@university.edu',
+    avatar: SKETCH_FACULTY,
+    department: 'Academic Directorate & Faculty Affairs',
+    campus: 'Main Tech Campus',
+    unreadNotifications: 3,
+    idNumber: 'DIR-2026-001',
+    designation: 'Director',
+  },
   Faculty: {
     name: 'Prof. Marcus Vance',
     role: 'Faculty',

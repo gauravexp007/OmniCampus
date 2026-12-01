@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ClipboardList,
@@ -28,15 +28,30 @@ import {
   Users,
   Ban,
   Repeat,
+  Upload,
+  Sparkles,
+  GraduationCap,
+  Layers,
+  Crown,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { LecturePlanItem, LecturePlanStatus, TimetableSlot } from '../../types';
 import { cn } from '../../lib/utils';
 import {
-  LECTURE_TIME_SLOT_PRESETS,
+  LECTURE_PLAN_TIME_SLOTS,
+  TIMETABLE_PROGRAMS,
+  getSubjectsForProgramSemester,
+  inferSlotProgramAndSemester,
+  getLectureSlotDurationHours,
+  isValidLecturePlanDuration,
   parseTimeToMinutes,
   slotOverlapsLunchBreak,
 } from '../timetable/TimetableTypes';
+import {
+  validateManualLectureDate,
+  getNextValidTeachingDateIso,
+} from '../../utils/syllabusScheduler';
+import { SyllabusUploadModal } from './SyllabusUploadModal';
 
 type StatusFilter = 'all' | LecturePlanStatus;
 
@@ -179,13 +194,43 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     lecturePlans,
     timetableSlots,
     addLecturePlan,
+    addLecturePlansBatch,
     updateLecturePlan,
     deleteLecturePlan,
     addNotification,
   } = useERP();
 
-  const isFaculty = role === 'Faculty';
-  const isAdmin = role === 'Admin';
+  const isDirector = role === 'Director';
+  const [directorScope, setDirectorScope] = useState<'my_plan' | 'all_faculty'>(() => {
+    if (role === 'Director' && typeof window !== 'undefined') {
+      const pending = sessionStorage.getItem('omnicampus_director_inspect_lectureplan');
+      if (pending) return 'all_faculty';
+    }
+    return 'my_plan';
+  });
+  const [pendingInspectFaculty, setPendingInspectFaculty] = useState<{
+    name?: string;
+    email?: string;
+    uid?: string;
+  } | null>(() => {
+    if (role === 'Director' && typeof window !== 'undefined') {
+      const raw = sessionStorage.getItem('omnicampus_director_inspect_lectureplan');
+      if (raw) {
+        sessionStorage.removeItem('omnicampus_director_inspect_lectureplan');
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  });
+
+  // Director gets full Faculty edit/manage capabilities in 'my_plan' mode,
+  // and full Admin-grade oversight of all faculties in 'all_faculty' mode.
+  const isFaculty = role === 'Faculty' || (isDirector && directorScope === 'my_plan');
+  const isAdmin = role === 'Admin' || (isDirector && directorScope === 'all_faculty');
   const isStudent = role === 'Student';
 
   const todayIso = getLocalTodayIso();
@@ -193,9 +238,13 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [courseFilter, setCourseFilter] = useState<string>('all');
   const [semesterFilter, setSemesterFilter] = useState<string>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [selectedTeacherKey, setSelectedTeacherKey] = useState<string>('all');
+
+  // AI Syllabus Upload Modal (Faculty & Director personal mode)
+  const [isSyllabusModalOpen, setIsSyllabusModalOpen] = useState(false);
 
   // Corner Replacement Requests Notification Popover / Drawer (Faculty only)
   const [isNotificationDrawerOpen, setIsNotificationDrawerOpen] = useState(false);
@@ -205,8 +254,10 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
   const [isDateInputActive, setIsDateInputActive] = useState(false);
   const [isTopicInputActive, setIsTopicInputActive] = useState(false);
   const [newDate, setNewDate] = useState(todayIso);
-  const [newTimeSlot, setNewTimeSlot] = useState<string>(LECTURE_TIME_SLOT_PRESETS[1].label);
+  const [newDurationHours, setNewDurationHours] = useState<1 | 2>(1);
+  const [newTimeSlot, setNewTimeSlot] = useState<string>(LECTURE_PLAN_TIME_SLOTS[0].label);
   const [newTopic, setNewTopic] = useState('');
+  const [newProgram, setNewProgram] = useState<string>('B.Tech CSE');
   const [newSemester, setNewSemester] = useState<string>('7');
   const [newSubjectName, setNewSubjectName] = useState<string>('');
   const [addError, setAddError] = useState<string | null>(null);
@@ -218,24 +269,41 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
   // Inline Edit State (Faculty only)
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState('');
+  const [editDurationHours, setEditDurationHours] = useState<1 | 2>(1);
   const [editTimeSlot, setEditTimeSlot] = useState('');
   const [editTopic, setEditTopic] = useState('');
+  const [editProgram, setEditProgram] = useState<string>('B.Tech CSE');
   const [editSemester, setEditSemester] = useState<string>('7');
   const [editSubjectName, setEditSubjectName] = useState<string>('');
 
-  const activeFilterSubjects = useMemo(
-    () => (semesterFilter === 'all' ? [] : getSubjectsForSemester(semesterFilter)),
-    [semesterFilter]
-  );
+  const activeFilterSubjects = useMemo(() => {
+    if (semesterFilter === 'all') return [];
+    const semNum = Number(semesterFilter);
+    if (!Number.isFinite(semNum)) return [];
+    const catalog = getSubjectsForProgramSemester(
+      semNum,
+      courseFilter === 'all' ? 'B.Tech CSE' : courseFilter
+    );
+    return catalog.length > 0 ? catalog : getSubjectsForSemester(semesterFilter);
+  }, [semesterFilter, courseFilter]);
 
-  const newRowSubjects = useMemo(() => getSubjectsForSemester(newSemester), [newSemester]);
-  const editRowSubjects = useMemo(() => getSubjectsForSemester(editSemester), [editSemester]);
+  const newRowSubjects = useMemo(() => {
+    const semNum = Number(newSemester);
+    const catalog = getSubjectsForProgramSemester(semNum, newProgram);
+    return catalog.length > 0 ? catalog : getSubjectsForSemester(newSemester);
+  }, [newSemester, newProgram]);
+
+  const editRowSubjects = useMemo(() => {
+    const semNum = Number(editSemester);
+    const catalog = getSubjectsForProgramSemester(semNum, editProgram);
+    return catalog.length > 0 ? catalog : getSubjectsForSemester(editSemester);
+  }, [editSemester, editProgram]);
 
   // Cross (✕) Reason / Cover Request Box State (Faculty only)
   const [reasonTargetId, setReasonTargetId] = useState<string | null>(null);
   const [reasonMode, setReasonMode] = useState<'cover' | 'missed'>('cover');
   const [reasonText, setReasonText] = useState('');
-  const [coverTimeSlot, setCoverTimeSlot] = useState<string>(LECTURE_TIME_SLOT_PRESETS[1].label);
+  const [coverTimeSlot, setCoverTimeSlot] = useState<string>(LECTURE_PLAN_TIME_SLOTS[0].label);
   const [reasonError, setReasonError] = useState<string | null>(null);
   const [isSavingReason, setIsSavingReason] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
@@ -409,6 +477,26 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     [teacherDirectory, selectedTeacherKey]
   );
 
+  // Apply deep-linked faculty selection when Director jumps from Attendance Monitor or Faculty Directory
+  useEffect(() => {
+    if (!isDirector || !pendingInspectFaculty || teacherDirectory.length === 0) return;
+    const targetEmail = (pendingInspectFaculty.email || '').trim().toLowerCase();
+    const targetUid = (pendingInspectFaculty.uid || '').trim();
+    const targetName = (pendingInspectFaculty.name || '').trim().toLowerCase();
+
+    const matched = teacherDirectory.find(
+      (t) =>
+        (targetUid && t.uid === targetUid) ||
+        (targetEmail && t.email.toLowerCase() === targetEmail) ||
+        (targetName && t.name.toLowerCase() === targetName)
+    );
+    if (matched) {
+      setDirectorScope('all_faculty');
+      setSelectedTeacherKey(matched.key);
+    }
+    setPendingInspectFaculty(null);
+  }, [isDirector, pendingInspectFaculty, teacherDirectory]);
+
   const itemMatchesSelectedTeacher = (item: LecturePlanItem): boolean => {
     if (selectedTeacherKey === 'all' || !selectedTeacherInfo) return true;
     const itemEmail = (item.facultyEmail || '').trim().toLowerCase();
@@ -445,6 +533,26 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [isFaculty, myOwnedPlans]);
 
+  const resolveItemProgram = (item: LecturePlanItem): string => {
+    if (item.program?.trim()) return item.program.trim();
+    return inferSlotProgramAndSemester({
+      courseCode: item.courseCode,
+      semester: item.semester,
+    }).program;
+  };
+
+  const availableCourses = useMemo(() => {
+    const set = new Set<string>(TIMETABLE_PROGRAMS);
+    baseVisiblePlans.forEach((p) => {
+      if (p.program?.trim()) set.add(p.program.trim());
+    });
+    timetableSlots.forEach((s) => {
+      const meta = inferSlotProgramAndSemester(s);
+      if (meta.program) set.add(meta.program);
+    });
+    return Array.from(set);
+  }, [baseVisiblePlans, timetableSlots]);
+
   // Filtered list for display (always built on top of role-isolated baseVisiblePlans)
   const filteredPlans = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -455,6 +563,10 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
 
     return baseVisiblePlans.filter((item) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (courseFilter !== 'all') {
+        const itemProg = resolveItemProgram(item).toLowerCase();
+        if (itemProg !== courseFilter.toLowerCase()) return false;
+      }
       if (semesterFilter !== 'all' && String(item.semester || '') !== semesterFilter) return false;
       if (subjectFilter !== 'all') {
         const titleMatches = (item.courseTitle || '').toLowerCase() === subjectFilter.toLowerCase();
@@ -466,6 +578,8 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       if (!q) return true;
       return (
         item.topicName.toLowerCase().includes(q) ||
+        (item.unit || '').toLowerCase().includes(q) ||
+        (item.program || '').toLowerCase().includes(q) ||
         item.date.toLowerCase().includes(q) ||
         (item.courseCode || '').toLowerCase().includes(q) ||
         (item.courseTitle || '').toLowerCase().includes(q) ||
@@ -474,7 +588,16 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         (isAdmin && (item.missedReason || '').toLowerCase().includes(q))
       );
     });
-  }, [baseVisiblePlans, statusFilter, semesterFilter, subjectFilter, activeFilterSubjects, searchQuery, isAdmin]);
+  }, [
+    baseVisiblePlans,
+    statusFilter,
+    courseFilter,
+    semesterFilter,
+    subjectFilter,
+    activeFilterSubjects,
+    searchQuery,
+    isAdmin,
+  ]);
 
   // Missed lectures directed to Admin (respects Admin's selected teacher filter)
   const missedReports = useMemo(() => {
@@ -527,16 +650,25 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     };
   };
 
-  // Available non-lunch time slot choices for a given date (combines faculty's own timetable slots for that day + standard presets)
-  const getTimeSlotOptionsForDate = (isoDate: string): string[] => {
+  // Available non-lunch time slot choices strictly limited to 1-hour (60m) or 2-hour (120m) lectures
+  const getTimeSlotOptionsForDate = (isoDate: string, durationHours?: 1 | 2): string[] => {
     const weekday = getWeekdayFromIsoDate(isoDate);
     const set = new Set<string>();
     if (weekday) {
       myTimetableSlots
-        .filter((s) => s.day.toLowerCase() === weekday.toLowerCase() && s.type !== 'Break' && !slotOverlapsLunchBreak(s.time, s.durationMinutes))
+        .filter((s) => {
+          if (s.day.toLowerCase() !== weekday.toLowerCase() || s.type === 'Break') return false;
+          if (slotOverlapsLunchBreak(s.time, s.durationMinutes)) return false;
+          const hrs = getLectureSlotDurationHours(s.time);
+          if (!hrs) return false;
+          if (durationHours && hrs !== durationHours) return false;
+          return true;
+        })
         .forEach((s) => set.add(s.time));
     }
-    LECTURE_TIME_SLOT_PRESETS.forEach((p) => set.add(p.label));
+    LECTURE_PLAN_TIME_SLOTS.filter((p) => !durationHours || p.durationHours === durationHours).forEach((p) =>
+      set.add(p.label)
+    );
     return Array.from(set);
   };
 
@@ -626,10 +758,26 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       setAddError('Cannot add a lecture on a past date. Please select today or a future date.');
       return;
     }
+    const dateCheck = validateManualLectureDate(newDate.trim(), myTimetableSlots);
+    if (!dateCheck.valid) {
+      setIsDateInputActive(true);
+      setAddError(dateCheck.reason || 'Selected date is not a valid teaching day.');
+      return;
+    }
     if (!newTopic.trim()) {
       setIsTopicInputActive(true);
       setAddError('Please enter the name of the lecture.');
       topicInputRef.current?.focus();
+      return;
+    }
+    if (!isValidLecturePlanDuration(newTimeSlot)) {
+      setIsDateInputActive(true);
+      setAddError('Lecture duration in Lecture Plan can only be 1 hour or 2 hours.');
+      return;
+    }
+    if (slotOverlapsLunchBreak(newTimeSlot)) {
+      setIsDateInputActive(true);
+      setAddError('Lectures cannot overlap the 01:00 PM - 02:00 PM Lunch Break.');
       return;
     }
 
@@ -642,6 +790,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         date: newDate.trim(),
         timeSlot: newTimeSlot || undefined,
         topicName: newTopic.trim(),
+        program: newProgram || 'B.Tech CSE',
         courseCode: selectedSubject?.code || undefined,
         courseTitle: selectedSubject?.name || (newSubjectName || undefined),
         semester: effectiveSemester,
@@ -668,7 +817,11 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       if (initialAction === 'open-reason') {
         setReasonTargetId(created.id);
         setReasonMode('cover');
-        setCoverTimeSlot(created.timeSlot || LECTURE_TIME_SLOT_PRESETS[1].label);
+        setCoverTimeSlot(
+          created.timeSlot && isValidLecturePlanDuration(created.timeSlot)
+            ? created.timeSlot
+            : LECTURE_PLAN_TIME_SLOTS[0].label
+        );
         setReasonText('');
         setReasonError(null);
         showFeedback('info', 'Lecture added. You can now raise a cover request to all faculty or submit a missed reason to Admin.');
@@ -758,7 +911,11 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     setReasonTargetId(item.id);
     setReasonMode(defaultMode);
     const defaultSlots = getTimeSlotOptionsForDate(item.date);
-    setCoverTimeSlot(item.timeSlot || defaultSlots[0] || LECTURE_TIME_SLOT_PRESETS[1].label);
+    setCoverTimeSlot(
+      item.timeSlot && isValidLecturePlanDuration(item.timeSlot)
+        ? item.timeSlot
+        : defaultSlots[0] || LECTURE_PLAN_TIME_SLOTS[0].label
+    );
     setReasonText(
       defaultMode === 'cover'
         ? item.substituteReason || item.missedReason || ''
@@ -777,6 +934,10 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     const trimmed = reasonText.trim();
     if (!coverTimeSlot) {
       setReasonError('Please choose the lecture time slot so other faculty availability can be checked.');
+      return;
+    }
+    if (!isValidLecturePlanDuration(coverTimeSlot)) {
+      setReasonError('Lecture duration can only be 1 hour or 2 hours.');
       return;
     }
     if (slotOverlapsLunchBreak(coverTimeSlot)) {
@@ -1053,17 +1214,27 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     setReasonTargetId(null);
     setEditingId(item.id);
     setEditDate(item.date);
-    setEditTimeSlot(item.timeSlot || LECTURE_TIME_SLOT_PRESETS[1].label);
+    const existingHours = getLectureSlotDurationHours(item.timeSlot);
+    const resolvedHours: 1 | 2 = existingHours === 2 ? 2 : 1;
+    setEditDurationHours(resolvedHours);
+    const validSlotsForDuration = getTimeSlotOptionsForDate(item.date, resolvedHours);
+    setEditTimeSlot(
+      item.timeSlot && existingHours === resolvedHours
+        ? item.timeSlot
+        : validSlotsForDuration[0] || LECTURE_PLAN_TIME_SLOTS[0].label
+    );
     setEditTopic(item.topicName);
+    const resolvedProg = resolveItemProgram(item);
+    setEditProgram(resolvedProg);
     const semStr = item.semester ? String(item.semester) : '7';
     setEditSemester(semStr);
-    const semSubjects = getSubjectsForSemester(semStr);
+    const semSubjects = getSubjectsForProgramSemester(Number(semStr), resolvedProg);
     const matchedByTitleOrCode = semSubjects.find(
       (s) =>
         (item.courseTitle && s.name.toLowerCase() === item.courseTitle.toLowerCase()) ||
         (item.courseCode && s.code.toLowerCase() === item.courseCode.toLowerCase())
     );
-    setEditSubjectName(matchedByTitleOrCode?.name || '');
+    setEditSubjectName(matchedByTitleOrCode?.name || item.courseTitle || '');
   };
 
   const saveInlineEdit = async (item: LecturePlanItem) => {
@@ -1078,13 +1249,23 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       showFeedback('warning', 'Cannot move a lecture to a past date. Please choose today or a future date.');
       return;
     }
+    const dateCheck = validateManualLectureDate(editDate.trim(), myTimetableSlots);
+    if (!dateCheck.valid) {
+      showFeedback('warning', dateCheck.reason || 'Selected date is not a valid teaching day.');
+      return;
+    }
+    if (!isValidLecturePlanDuration(editTimeSlot)) {
+      showFeedback('warning', 'Lecture duration can only be 1 hour or 2 hours.');
+      return;
+    }
     const selectedSubject = editRowSubjects.find((s) => s.name === editSubjectName);
     await updateLecturePlan(item.id, {
       date: editDate.trim(),
       timeSlot: editTimeSlot || undefined,
       topicName: editTopic.trim(),
+      program: editProgram || 'B.Tech CSE',
       courseCode: selectedSubject?.code || undefined,
-      courseTitle: selectedSubject?.name || undefined,
+      courseTitle: selectedSubject?.name || (editSubjectName || undefined),
       semester: editSemester ? Number(editSemester) : undefined,
     });
     setEditingId(null);
@@ -1133,19 +1314,30 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                     ? `${currentUser.name}'s Lecture Plan`
                     : isAdmin && selectedTeacherInfo
                     ? `${selectedTeacherInfo.name}'s Lecture Plan`
+                    : isDirector
+                    ? 'All Faculty Lecture Plans'
                     : 'Lecture Plan'}
                 </h2>
                 <span
                   className={cn(
                     'inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-lg border',
-                    isFaculty
+                    isDirector
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                      : isFaculty
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
                       : isAdmin
                       ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
                       : 'bg-slate-100 dark:bg-[#354146] text-slate-700 dark:text-slate-200 border-slate-300 dark:border-[#55666d]'
                   )}
                 >
-                  {isFaculty ? (
+                  {isDirector ? (
+                    <>
+                      <Crown className="w-3 h-3" />
+                      {directorScope === 'my_plan'
+                        ? 'Director Personal Plan • Edit & Manage'
+                        : 'Director Oversight • All Faculty Plans'}
+                    </>
+                  ) : isFaculty ? (
                     <>
                       <Lock className="w-3 h-3" />
                       Private to You &bull; Edit Only Your Plan
@@ -1164,12 +1356,48 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-1">
-                {isFaculty
+                {isDirector
+                  ? directorScope === 'my_plan'
+                    ? 'Manage your own teaching lecture plan, upload syllabi with AI, or switch to Inspect Faculty Plans to monitor every faculty member.'
+                    : 'Inspect any faculty member’s lecture plan, syllabus delivery progress, replacements, and missed lecture reasons.'
+                  : isFaculty
                   ? 'Manage your own private subject lecture plan. Other faculties cannot view or edit your plan. Use the corner notification button to receive and accept replacement requests.'
                   : isAdmin
                   ? 'Filter across all teachers to inspect each faculty member’s separate lecture plan, see who took every lecture, and track replacement classes.'
                   : 'Track scheduled lecture dates, topics, assigned faculty, and replacement faculty updates.'}
               </p>
+
+              {/* Director Dual-Mode Switcher: My Lecture Plan vs Inspect All Faculty Lecture Plans */}
+              {isDirector && (
+                <div className="inline-flex items-center gap-1 p-1 mt-3 rounded-2xl bg-slate-100 dark:bg-[#2c363b] border border-slate-200 dark:border-[#55666d]">
+                  <button
+                    type="button"
+                    onClick={() => setDirectorScope('my_plan')}
+                    className={cn(
+                      'no-theme-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer',
+                      directorScope === 'my_plan'
+                        ? 'bg-brand text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#3a474e]'
+                    )}
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>My Lecture Plan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDirectorScope('all_faculty')}
+                    className={cn(
+                      'no-theme-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer',
+                      directorScope === 'all_faculty'
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#3a474e]'
+                    )}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Inspect Faculty Lecture Plans ({teacherDirectory.length})</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1907,8 +2135,8 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                 <table className="w-full border-collapse min-w-[760px] text-left">
                   <thead>
                     <tr className="bg-slate-100/90 dark:bg-[#354146] text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-[#55666d]">
-                      <th className="px-3.5 py-3">Date &amp; Slot</th>
                       <th className="px-3.5 py-3">Subject &amp; Lecture Topic</th>
+                      <th className="px-3.5 py-3">Date &amp; Slot</th>
                       <th className="px-3.5 py-3">Scheduled Faculty</th>
                       <th className="px-3.5 py-3">Lecture Taken By</th>
                       <th className="px-3.5 py-3">Delivery / Replacement Status</th>
@@ -1936,22 +2164,21 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                               : 'bg-white dark:bg-[#435055] hover:bg-slate-50/80 dark:hover:bg-[#3c484d]'
                           )}
                         >
-                          <td className="px-3.5 py-3 align-top whitespace-nowrap">
-                            <p className="font-extrabold text-slate-900 dark:text-white">
-                              {formatted.main}
-                              {formatted.weekday ? ` (${formatted.weekday})` : ''}
-                            </p>
-                            {entry.timeSlot && (
-                              <p className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-300 mt-0.5">
-                                {entry.timeSlot}
-                              </p>
-                            )}
-                          </td>
                           <td className="px-3.5 py-3 align-top">
                             <p className="font-extrabold text-slate-950 dark:text-white">
                               {entry.topicName}
                             </p>
                             <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                              {entry.unit && (
+                                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200/70 dark:border-indigo-700/50">
+                                  {entry.unit}
+                                </span>
+                              )}
+                              {entry.program && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#354146] text-slate-700 dark:text-slate-200">
+                                  {entry.program}
+                                </span>
+                              )}
                               {(entry.courseTitle || entry.courseCode) && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-light/85 dark:bg-[#354146] text-brand-dark dark:text-[#a3f7bf]">
                                   {entry.courseTitle || entry.courseCode}
@@ -1963,6 +2190,17 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                                 </span>
                               )}
                             </div>
+                          </td>
+                          <td className="px-3.5 py-3 align-top whitespace-nowrap">
+                            <p className="font-extrabold text-slate-900 dark:text-white">
+                              {formatted.main}
+                              {formatted.weekday ? ` (${formatted.weekday})` : ''}
+                            </p>
+                            {entry.timeSlot && (
+                              <p className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-300 mt-0.5">
+                                {entry.timeSlot}
+                              </p>
+                            )}
                           </td>
                           <td className="px-3.5 py-3 align-top">
                             <p className="font-bold text-slate-900 dark:text-white">
@@ -2221,6 +2459,33 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
               ))}
             </div>
 
+            {/* Course / Program Filter */}
+            <div className="flex items-center gap-1.5">
+              <GraduationCap className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
+              <select
+                id="lecture-plan-course-select"
+                value={courseFilter}
+                onChange={(e) => {
+                  const nextCourse = e.target.value;
+                  setCourseFilter(nextCourse);
+                  setSubjectFilter('all');
+                  if (nextCourse !== 'all') {
+                    setNewProgram(nextCourse);
+                    setNewSubjectName('');
+                  }
+                }}
+                aria-label="Filter by course"
+                className="py-1.5 px-2.5 text-xs font-bold rounded-xl max-w-[190px]"
+              >
+                <option value="all">All Courses</option>
+                {availableCourses.map((prog) => (
+                  <option key={prog} value={prog}>
+                    {prog}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Semester Filter */}
             <div className="flex items-center gap-1.5">
               <Filter className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
@@ -2248,7 +2513,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
               </select>
             </div>
 
-            {/* Semester-Specific CS Subject Dropdown */}
+            {/* Semester-Specific Subject Dropdown */}
             <div className="flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
               <select
@@ -2281,11 +2546,27 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
               </select>
             </div>
 
+            {/* Faculty AI Syllabus Upload & Auto-Schedule Trigger */}
+            {isFaculty && (
+              <button
+                type="button"
+                id="lecture-plan-upload-syllabus-btn"
+                onClick={() => setIsSyllabusModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-blue-700 hover:opacity-95 text-white text-xs font-extrabold shadow-xs cursor-pointer transition-all"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <Sparkles className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                <span>Upload Syllabus (AI)</span>
+              </button>
+            )}
+
             {/* Faculty Add Trigger */}
             {isFaculty && (
               <button
                 type="button"
                 onClick={() => {
+                  const safeNextDate = getNextValidTeachingDateIso(todayIso, myTimetableSlots);
+                  setNewDate(safeNextDate);
                   setIsDateInputActive(true);
                   setIsTopicInputActive(true);
                   window.setTimeout(() => topicInputRef.current?.focus(), 40);
@@ -2350,6 +2631,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
             <button
               type="button"
               onClick={() => {
+                setCourseFilter('all');
                 setSemesterFilter('all');
                 setSubjectFilter('all');
                 setStatusFilter('all');
@@ -2363,8 +2645,8 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         )}
 
         {/* =================================================================
-            LECTURE PLAN LIST TABLE — 6-COLUMN STRUCTURE WITH LECTURE TAKEN BY
-            | S. No. | Date of Lecture | Name of Lecture | Lecture Taken By | ✓ | ✕ |
+            LECTURE PLAN LIST TABLE — 6-COLUMN STRUCTURE WITH DATE AFTER TOPIC NAME
+            | S. No. | Name of Lecture | Date of Lecture | Lecture Taken By | ✓ | ✕ |
             ================================================================= */}
         <div className="overflow-x-auto rounded-2xl border-2 border-slate-300 dark:border-[#62757d]">
           <table className="w-full border-collapse min-w-[780px]">
@@ -2373,11 +2655,11 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                 <th className="w-16 px-3 py-3.5 text-center text-xs sm:text-sm font-extrabold uppercase tracking-wider border-r-2 border-slate-300 dark:border-[#62757d]">
                   S. No.
                 </th>
-                <th className="w-44 sm:w-52 px-4 py-3.5 text-center text-xs sm:text-sm font-extrabold uppercase tracking-wider border-r-2 border-slate-300 dark:border-[#62757d]">
-                  Date of Lecture
-                </th>
                 <th className="min-w-[320px] px-4 py-3.5 text-center text-xs sm:text-sm font-extrabold uppercase tracking-wider border-r-2 border-slate-300 dark:border-[#62757d]">
                   Name of Lecture
+                </th>
+                <th className="w-44 sm:w-52 px-4 py-3.5 text-center text-xs sm:text-sm font-extrabold uppercase tracking-wider border-r-2 border-slate-300 dark:border-[#62757d]">
+                  Date of Lecture
                 </th>
                 <th className="w-52 sm:w-60 px-3.5 py-3.5 text-center text-xs sm:text-sm font-extrabold uppercase tracking-wider border-r-2 border-slate-300 dark:border-[#62757d]">
                   Lecture Taken By
@@ -2431,51 +2713,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                         {idx + 1}.
                       </td>
 
-                      {/* Column 2: Date of Lecture */}
-                      <td className="px-4 py-3.5 text-center border-r-2 border-slate-200 dark:border-[#55666d] align-middle">
-                        {isEditing ? (
-                          <div className="space-y-1.5">
-                            <input
-                              type="date"
-                              min={todayIso}
-                              value={editDate}
-                              onChange={(e) => setEditDate(e.target.value)}
-                              className="w-full px-2.5 py-1.5 text-xs sm:text-sm font-bold"
-                            />
-                            <select
-                              value={editTimeSlot}
-                              onChange={(e) => setEditTimeSlot(e.target.value)}
-                              aria-label="Edit lecture time slot"
-                              className="w-full px-2 py-1 text-[11px] font-bold rounded-lg"
-                            >
-                              {getTimeSlotOptionsForDate(editDate).map((slotStr) => (
-                                <option key={slotStr} value={slotStr}>
-                                  {slotStr}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ) : (
-                          <div className="inline-flex flex-col items-center gap-0.5">
-                            <span className="text-sm font-extrabold text-slate-900 dark:text-white">
-                              {formattedDate.main}
-                            </span>
-                            {formattedDate.weekday && (
-                              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300">
-                                {formattedDate.weekday}
-                              </span>
-                            )}
-                            {item.timeSlot && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#354146] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#55666d] mt-0.5">
-                                <Clock className="w-2.5 h-2.5 text-brand dark:text-[#a3f7bf]" />
-                                {item.timeSlot}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Column 3: Name of Lecture */}
+                      {/* Column 2: Name of Lecture (Placed BEFORE Date of Lecture) */}
                       <td className="px-4 py-3.5 border-r-2 border-slate-200 dark:border-[#55666d] align-middle">
                         {isEditing ? (
                           <div className="space-y-2">
@@ -2491,6 +2729,21 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                               }}
                             />
                             <div className="flex items-center gap-2 flex-wrap">
+                              <select
+                                value={editProgram}
+                                onChange={(e) => {
+                                  setEditProgram(e.target.value);
+                                  setEditSubjectName('');
+                                }}
+                                aria-label="Edit lecture course"
+                                className="px-2 py-1 text-xs font-bold rounded-lg"
+                              >
+                                {availableCourses.map((prog) => (
+                                  <option key={prog} value={prog}>
+                                    {prog}
+                                  </option>
+                                ))}
+                              </select>
                               <select
                                 value={editSemester}
                                 onChange={(e) => {
@@ -2589,9 +2842,21 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                               )}
                             </div>
 
-                            {/* Second Row: Full-width Subject & Semester Badges */}
-                            {(item.courseTitle || item.courseCode || item.semester) && (
+                            {/* Second Row: Unit, Course, Subject & Semester Badges */}
+                            {(item.unit || item.program || item.courseTitle || item.courseCode || item.semester) && (
                               <div className="w-full flex items-center gap-2 flex-wrap text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                                {item.unit && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/50 max-w-full">
+                                    <Layers className="w-3 h-3 shrink-0" />
+                                    <span className="break-words">{item.unit}</span>
+                                  </span>
+                                )}
+                                {item.program && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#354146] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-[#55666d] whitespace-nowrap">
+                                    <GraduationCap className="w-3 h-3 shrink-0 text-brand dark:text-[#a3f7bf]" />
+                                    <span>{item.program}</span>
+                                  </span>
+                                )}
                                 {(item.courseTitle || item.courseCode) && (
                                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-brand-light/85 dark:bg-[#354146] text-brand-dark dark:text-[#a3f7bf] border border-brand/25 dark:border-[#55666d] max-w-full">
                                     <BookOpen className="w-3 h-3 shrink-0" />
@@ -2683,6 +2948,79 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                                   {item.missedReason}
                                 </p>
                               </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Column 3: Date of Lecture (Shifted AFTER Name of Lecture) */}
+                      <td className="px-4 py-3.5 text-center border-r-2 border-slate-200 dark:border-[#55666d] align-middle">
+                        {isEditing ? (
+                          <div className="space-y-1.5">
+                            <input
+                              type="date"
+                              min={todayIso}
+                              value={editDate}
+                              onChange={(e) => setEditDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs sm:text-sm font-bold"
+                            />
+                            {/* Strict 1 Hour / 2 Hours Duration Switch */}
+                            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#2c363a] border border-slate-200 dark:border-[#55666d]">
+                              {([1, 2] as const).map((hrs) => (
+                                <button
+                                  key={hrs}
+                                  type="button"
+                                  onClick={() => {
+                                    setEditDurationHours(hrs);
+                                    const nextOpts = getTimeSlotOptionsForDate(editDate, hrs);
+                                    if (nextOpts.length > 0 && !nextOpts.includes(editTimeSlot)) {
+                                      setEditTimeSlot(nextOpts[0]);
+                                    }
+                                  }}
+                                  className={cn(
+                                    'no-theme-btn py-1 rounded-md text-[11px] font-extrabold transition-all cursor-pointer',
+                                    editDurationHours === hrs
+                                      ? 'bg-brand text-white shadow-2xs'
+                                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                                  )}
+                                >
+                                  {hrs} {hrs === 1 ? 'Hour' : 'Hours'}
+                                </button>
+                              ))}
+                            </div>
+                            <select
+                              value={editTimeSlot}
+                              onChange={(e) => setEditTimeSlot(e.target.value)}
+                              aria-label="Edit lecture time slot"
+                              className="w-full px-2 py-1 text-[11px] font-bold rounded-lg"
+                            >
+                              {getTimeSlotOptionsForDate(editDate, editDurationHours).map((slotStr) => (
+                                <option key={slotStr} value={slotStr}>
+                                  {slotStr} ({editDurationHours} {editDurationHours === 1 ? 'hr' : 'hrs'})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div className="inline-flex flex-col items-center gap-0.5">
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                              {formattedDate.main}
+                            </span>
+                            {formattedDate.weekday && (
+                              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                                {formattedDate.weekday}
+                              </span>
+                            )}
+                            {item.timeSlot && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#354146] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#55666d] mt-0.5">
+                                <Clock className="w-2.5 h-2.5 text-brand dark:text-[#a3f7bf]" />
+                                {item.timeSlot}
+                                {getLectureSlotDurationHours(item.timeSlot) && (
+                                  <span className="text-brand dark:text-[#a3f7bf] font-extrabold">
+                                    · {getLectureSlotDurationHours(item.timeSlot)}h
+                                  </span>
+                                )}
+                              </span>
                             )}
                           </div>
                         )}
@@ -2928,18 +3266,21 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                             {reasonMode === 'cover' && (
                               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                                 <label className="text-xs font-extrabold text-slate-700 dark:text-slate-200 shrink-0">
-                                  Lecture Time Slot (Excludes 1–2 PM Lunch):
+                                  Lecture Time Slot (1 hr or 2 hrs · Excludes 1–2 PM Lunch):
                                 </label>
                                 <select
                                   value={coverTimeSlot}
                                   onChange={(e) => setCoverTimeSlot(e.target.value)}
                                   className="px-3 py-1.5 text-xs font-bold rounded-xl"
                                 >
-                                  {getTimeSlotOptionsForDate(item.date).map((slotStr) => (
-                                    <option key={slotStr} value={slotStr}>
-                                      {slotStr}
-                                    </option>
-                                  ))}
+                                  {getTimeSlotOptionsForDate(item.date).map((slotStr) => {
+                                    const hrs = getLectureSlotDurationHours(slotStr);
+                                    return (
+                                      <option key={slotStr} value={slotStr}>
+                                        {slotStr}{hrs ? ` (${hrs} ${hrs === 1 ? 'hr' : 'hrs'})` : ''}
+                                      </option>
+                                    );
+                                  })}
                                 </select>
                               </div>
                             )}
@@ -3026,61 +3367,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                     {filteredPlans.length + 1}.
                   </td>
 
-                  {/* Date & Time Slot of Lecture (+) */}
-                  <td className="px-4 py-3.5 text-center border-r-2 border-slate-200 dark:border-[#55666d] align-middle">
-                    {isDateInputActive ? (
-                      <div className="space-y-1.5">
-                        <input
-                          ref={dateInputRef}
-                          type="date"
-                          min={todayIso}
-                          value={newDate}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val && isPastDate(val)) {
-                              setAddError('Cannot add a lecture on a past date. Please select today or a future date.');
-                              return;
-                            }
-                            setNewDate(val);
-                            setAddError(null);
-                          }}
-                          className="w-full px-2.5 py-2 text-xs sm:text-sm font-bold"
-                        />
-                        <select
-                          value={newTimeSlot}
-                          onChange={(e) => setNewTimeSlot(e.target.value)}
-                          aria-label="Lecture time slot"
-                          className="w-full px-2 py-1 text-[11px] font-bold rounded-lg"
-                        >
-                          {getTimeSlotOptionsForDate(newDate).map((slotStr) => (
-                            <option key={slotStr} value={slotStr}>
-                              {slotStr}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={activateDateAdd}
-                        className="no-theme-btn w-full py-2.5 px-3 rounded-xl border-2 border-dashed border-brand/35 dark:border-[#62757d] hover:border-brand dark:hover:border-[#a3f7bf] hover:bg-white dark:hover:bg-[#435055] text-slate-700 dark:text-slate-100 flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer group"
-                        title="Add Date & Time Slot of Lecture"
-                        aria-label="Add Date of Lecture"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <Plus className="w-5 h-5 stroke-[2.75] text-brand-dark dark:text-[#a3f7bf] group-hover:scale-110 transition-transform" />
-                          <span className="text-xs font-bold text-brand-dark/75 dark:text-slate-300">
-                            {newDate ? formatDisplayDate(newDate).main : 'Date'}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-300">
-                          {newTimeSlot}
-                        </span>
-                      </button>
-                    )}
-                  </td>
-
-                  {/* Name of Lecture (+) */}
+                  {/* Name of Lecture (+) — Placed BEFORE Date of Lecture */}
                   <td className="px-4 py-3.5 border-r-2 border-slate-200 dark:border-[#55666d] align-middle">
                     {isTopicInputActive || newTopic ? (
                       <div className="space-y-2">
@@ -3112,6 +3399,21 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                           </button>
                         </div>
                         <div className="flex items-center gap-2 flex-wrap">
+                          <select
+                            value={newProgram}
+                            onChange={(e) => {
+                              setNewProgram(e.target.value);
+                              setNewSubjectName('');
+                            }}
+                            className="px-2 py-1 text-xs font-bold rounded-lg"
+                            aria-label="Lecture course"
+                          >
+                            {availableCourses.map((prog) => (
+                              <option key={prog} value={prog}>
+                                {prog}
+                              </option>
+                            ))}
+                          </select>
                           <select
                             value={newSemester}
                             onChange={(e) => {
@@ -3158,6 +3460,96 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                         <Plus className="w-5 h-5 stroke-[2.75] text-brand-dark dark:text-[#a3f7bf] group-hover:scale-110 transition-transform" />
                         <span className="text-xs font-bold text-brand-dark/75 dark:text-slate-300">
                           Click + to add lecture name
+                        </span>
+                      </button>
+                    )}
+                  </td>
+
+                  {/* Date & Time Slot of Lecture (+) — Placed AFTER Name of Lecture */}
+                  <td className="px-4 py-3.5 text-center border-r-2 border-slate-200 dark:border-[#55666d] align-middle">
+                    {isDateInputActive ? (
+                      <div className="space-y-1.5">
+                        <input
+                          ref={dateInputRef}
+                          type="date"
+                          min={todayIso}
+                          value={newDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val && isPastDate(val)) {
+                              setAddError('Cannot add a lecture on a past date. Please select today or a future date.');
+                              return;
+                            }
+                            if (val) {
+                              const dateCheck = validateManualLectureDate(val, myTimetableSlots);
+                              if (!dateCheck.valid) {
+                                setAddError(dateCheck.reason || 'Selected date is not a valid teaching day.');
+                                setNewDate(val);
+                                return;
+                              }
+                            }
+                            setNewDate(val);
+                            setAddError(null);
+                          }}
+                          className="w-full px-2.5 py-2 text-xs sm:text-sm font-bold"
+                        />
+                        {/* Strict 1 Hour / 2 Hours Duration Switch */}
+                        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#2c363a] border border-slate-200 dark:border-[#55666d]">
+                          {([1, 2] as const).map((hrs) => (
+                            <button
+                              key={hrs}
+                              type="button"
+                              onClick={() => {
+                                setNewDurationHours(hrs);
+                                const nextOpts = getTimeSlotOptionsForDate(newDate, hrs);
+                                if (nextOpts.length > 0 && !nextOpts.includes(newTimeSlot)) {
+                                  setNewTimeSlot(nextOpts[0]);
+                                }
+                                setAddError(null);
+                              }}
+                              className={cn(
+                                'no-theme-btn py-1 rounded-md text-[11px] font-extrabold transition-all cursor-pointer',
+                                newDurationHours === hrs
+                                  ? 'bg-brand text-white shadow-2xs'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                              )}
+                            >
+                              {hrs} {hrs === 1 ? 'Hour' : 'Hours'}
+                            </button>
+                          ))}
+                        </div>
+                        <select
+                          value={newTimeSlot}
+                          onChange={(e) => {
+                            setNewTimeSlot(e.target.value);
+                            setAddError(null);
+                          }}
+                          aria-label="Lecture time slot"
+                          className="w-full px-2 py-1 text-[11px] font-bold rounded-lg"
+                        >
+                          {getTimeSlotOptionsForDate(newDate, newDurationHours).map((slotStr) => (
+                            <option key={slotStr} value={slotStr}>
+                              {slotStr} ({newDurationHours} {newDurationHours === 1 ? 'hr' : 'hrs'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={activateDateAdd}
+                        className="no-theme-btn w-full py-2.5 px-3 rounded-xl border-2 border-dashed border-brand/35 dark:border-[#62757d] hover:border-brand dark:hover:border-[#a3f7bf] hover:bg-white dark:hover:bg-[#435055] text-slate-700 dark:text-slate-100 flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer group"
+                        title="Add Date, Duration (1 hr or 2 hrs) & Time Slot"
+                        aria-label="Add Date of Lecture"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <Plus className="w-5 h-5 stroke-[2.75] text-brand-dark dark:text-[#a3f7bf] group-hover:scale-110 transition-transform" />
+                          <span className="text-xs font-bold text-brand-dark/75 dark:text-slate-300">
+                            {newDate ? formatDisplayDate(newDate).main : 'Date'}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-300">
+                          {newTimeSlot} · {newDurationHours} {newDurationHours === 1 ? 'hr' : 'hrs'}
                         </span>
                       </button>
                     )}
@@ -3266,6 +3658,35 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
           </div>
         </div>
       </div>
+
+      {/* Faculty Only: AI Syllabus Upload & Timetable Auto-Scheduler Modal */}
+      {isFaculty && (
+        <SyllabusUploadModal
+          isOpen={isSyllabusModalOpen}
+          onClose={() => setIsSyllabusModalOpen(false)}
+          facultyTimetableSlots={myTimetableSlots}
+          existingFacultyPlans={myOwnedPlans}
+          defaultProgram={courseFilter !== 'all' ? courseFilter : undefined}
+          defaultSemester={semesterFilter !== 'all' ? Number(semesterFilter) : undefined}
+          defaultSubject={subjectFilter !== 'all' ? subjectFilter : undefined}
+          facultyName={currentUser.name}
+          facultyEmail={currentUser.email}
+          facultyUid={currentUser.uid}
+          department={currentUser.department}
+          onCommitScheduledLectures={async (items) => {
+            const created = await addLecturePlansBatch(items);
+            if (created.length > 0) {
+              showFeedback(
+                'success',
+                `AI Syllabus scheduled ${created.length} lecture ${
+                  created.length === 1 ? 'topic' : 'topics'
+                } onto your timetable dates (weekends & government holidays skipped).`
+              );
+            }
+            return created.length;
+          }}
+        />
+      )}
     </div>
   );
 };

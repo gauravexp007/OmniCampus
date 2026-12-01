@@ -319,6 +319,11 @@
   .bg-brand-gradient {
     background-image: linear-gradient(135deg, var(--brand-gradient-from), var(--brand-gradient-to));
   }
+  .font-lemon-milk {
+    font-family: 'LEMON MILK', 'Montserrat', 'Lexend', sans-serif !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.03em;
+  }
 }
 
 /* =========================================================================

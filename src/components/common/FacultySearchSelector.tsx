@@ -123,51 +123,25 @@ export const FacultySearchSelector: React.FC<FacultySearchSelectorProps> = ({
           isOpen ? 'ring-2 ring-brand/30 border-brand-solid' : ''
         )}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
           {selectedFaculty ? (
-            <>
-              {/* Faculty ID Shown at the Front of Name */}
-              <span className="theme-dropdown-badge font-mono text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0">
-                [{selectedFaculty.employeeId}]
-              </span>
-
-              {/* Faculty Name */}
-              <span className="font-extrabold text-slate-900 dark:text-white truncate">
-                {selectedFaculty.name}
-              </span>
-
-              <span className="text-[11px] text-slate-500 dark:text-slate-300 truncate hidden sm:inline">
-                • {selectedFaculty.department}
-              </span>
-            </>
+            <span className="font-extrabold text-slate-900 dark:text-white whitespace-normal sm:whitespace-nowrap leading-snug">
+              {selectedFaculty.name}
+            </span>
           ) : showAllOption && selectedFacultyId === 'ALL' ? (
-            <div className="flex items-center gap-2">
-              <span className="theme-dropdown-badge font-mono text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0">
-                [ALL]
-              </span>
-              <span className="font-extrabold text-slate-900 dark:text-white truncate">
-                {allOptionLabel}
-              </span>
-            </div>
+            <span className="font-extrabold text-slate-900 dark:text-white whitespace-normal sm:whitespace-nowrap leading-snug">
+              {allOptionLabel}
+            </span>
           ) : (
             <div className="flex items-center gap-2 text-slate-500 dark:text-slate-300">
-              <Search className="w-3.5 h-3.5 text-brand" />
-              <span className="truncate">{placeholder}</span>
+              <Search className="w-3.5 h-3.5 text-brand shrink-0" />
+              <span className="whitespace-nowrap">{placeholder}</span>
             </div>
           )}
         </div>
 
-        {/* Right Corner: Faculty ID Corner Badge if selected + Chevron */}
-        <div className="flex items-center gap-1.5 shrink-0 ml-1">
-          {selectedFaculty && (
-            <span
-              className="theme-dropdown-badge font-mono text-[9px] font-black px-1.5 py-0.5 rounded border hidden md:inline"
-              title="Assigned Faculty Identifier"
-            >
-              {selectedFaculty.employeeId}
-            </span>
-          )}
-
+        {/* Right Corner: Optional Clear Button + Chevron */}
+        <div className="flex items-center gap-1 shrink-0 ml-1">
           {allowClear && selectedFaculty && (
             <button
               type="button"

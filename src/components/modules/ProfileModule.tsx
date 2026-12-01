@@ -7,7 +7,7 @@ import {
   ConfirmationResult,
 } from 'firebase/auth';
 import { auth } from '../../lib/firebase';
-import { ADMIN_EMAIL, ADMIN_DEFAULT_PASSWORD } from '../auth/AuthScreen';
+import { isDesignatedAdminEmail } from '../../lib/adminConfig';
 import {
   User,
   Mail,
@@ -31,10 +31,18 @@ import {
   KeyRound,
   FileBadge,
   Lock,
+  Copy,
+  ArrowUpRight,
+  Briefcase,
+  Hash,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { cn } from '../../lib/utils';
-import { SKETCH_AVATAR_PRESETS, getSketchAvatar } from '../../utils/sketchAvatars';
+import {
+  SKETCH_AVATAR_PRESETS,
+  EMPTY_PROFILE_AVATAR,
+  resolveProfileAvatar,
+} from '../../utils/sketchAvatars';
 import { ConfettiButton } from '../ui/ConfettiButton';
 
 export const ProfileModule: React.FC = () => {
@@ -42,11 +50,11 @@ export const ProfileModule: React.FC = () => {
 
   // Local form state initialized from currentUser
   const [name, setName] = useState(currentUser.name || '');
-  const [avatar, setAvatar] = useState(
-    currentUser.avatar && !currentUser.avatar.includes('unsplash.com')
-      ? currentUser.avatar
-      : getSketchAvatar(currentUser.role)
-  );
+  const [avatar, setAvatar] = useState(() => resolveProfileAvatar(currentUser.avatar));
+
+  useEffect(() => {
+    setAvatar(resolveProfileAvatar(currentUser.avatar));
+  }, [currentUser.avatar]);
   const [phone, setPhone] = useState(currentUser.phone || '');
   const [isPhoneVerified, setIsPhoneVerified] = useState(currentUser.isPhoneVerified || false);
   const [alternateEmail, setAlternateEmail] = useState(currentUser.alternateEmail || '');
@@ -69,23 +77,31 @@ export const ProfileModule: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Admin Security & Password State
+  const [newAdminPassword, setNewAdminPassword] = useState('');
   const [syncPwdLoading, setSyncPwdLoading] = useState(false);
   const [syncPwdSuccess, setSyncPwdSuccess] = useState<string | null>(null);
   const [syncPwdError, setSyncPwdError] = useState<string | null>(null);
 
   const isAdminAccount =
-    currentUser.role === 'Admin' ||
-    (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    currentUser.role === 'Admin' || isDesignatedAdminEmail(currentUser.email);
 
   const handleSyncAdminPassword = async () => {
     const targetEmail = (currentUser.email || firebaseUser?.email || '').trim();
+    const candidatePwd = newAdminPassword.trim();
     setSyncPwdError(null);
     setSyncPwdSuccess(null);
+
+    if (firebaseUser && candidatePwd.length < 6) {
+      setSyncPwdError('Enter a new password of at least 6 characters, or use Send Reset Email.');
+      return;
+    }
+
     setSyncPwdLoading(true);
     try {
       if (firebaseUser) {
-        await updatePassword(firebaseUser, ADMIN_DEFAULT_PASSWORD);
-        setSyncPwdSuccess('Password credentials updated successfully.');
+        await updatePassword(firebaseUser, candidatePwd);
+        setNewAdminPassword('');
+        setSyncPwdSuccess('Admin password updated successfully.');
       } else if (targetEmail) {
         await sendPasswordResetEmail(auth, targetEmail);
         setSyncPwdSuccess(`Password reset email sent to ${targetEmail}.`);
@@ -96,7 +112,7 @@ export const ProfileModule: React.FC = () => {
         try {
           if (targetEmail) {
             await sendPasswordResetEmail(auth, targetEmail);
-            setSyncPwdSuccess(`Password reset email sent to ${targetEmail}.`);
+            setSyncPwdSuccess(`Recent login required. Password reset email sent to ${targetEmail}.`);
           }
         } catch {
           setSyncPwdError('Please sign out and sign in again before updating credentials.');
@@ -148,7 +164,58 @@ export const ProfileModule: React.FC = () => {
   }, [resendCooldown]);
 
   const [showAvatarPresets, setShowAvatarPresets] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [highlightedField, setHighlightedField] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCopyDetail = async (fieldKey: string, value: string) => {
+    if (!value || value === 'Not linked' || value === 'Not assigned') return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(fieldKey);
+      setTimeout(() => {
+        setCopiedField((prev) => (prev === fieldKey ? null : prev));
+      }, 1800);
+    } catch {
+      // Clipboard API fallback ignored cleanly
+    }
+  };
+
+  const jumpToProfileField = (elementId: string) => {
+    setHighlightedField(elementId);
+    const el = document.getElementById(elementId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLSelectElement ||
+        el instanceof HTMLTextAreaElement
+      ) {
+        setTimeout(() => el.focus({ preventScroll: true }), 260);
+      }
+    }
+    setTimeout(() => {
+      setHighlightedField((prev) => (prev === elementId ? null : prev));
+    }, 1800);
+  };
+
+  const primaryEmailDisplay = firebaseUser?.email || currentUser.email || 'Not linked';
+  const resolvedIdDisplay =
+    currentUser.role === 'Faculty'
+      ? currentUser.idNumber || currentUser.employeeId || idNumber || 'FAC-2026-ACTIVE'
+      : currentUser.idNumber || idNumber || (currentUser.role === 'Student' ? 'Not assigned' : 'ADM-001');
+  const resolvedRoleTrack =
+    currentUser.role === 'Student'
+      ? `${program || 'Academic Program'} · Sem ${semester}`
+      : designation || `${currentUser.role} Member`;
+  const formattedDob = dob
+    ? (() => {
+        const parsed = new Date(`${dob}T00:00:00`);
+        return Number.isNaN(parsed.getTime())
+          ? dob
+          : parsed.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
+      })()
+    : 'Not set';
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -262,7 +329,7 @@ export const ProfileModule: React.FC = () => {
         department,
         campus,
         idNumber:
-          currentUser.role === 'Faculty'
+          currentUser.role === 'Faculty' || currentUser.role === 'Director'
             ? currentUser.idNumber || currentUser.employeeId || idNumber
             : idNumber.trim(),
         designation: designation.trim(),
@@ -349,97 +416,45 @@ export const ProfileModule: React.FC = () => {
         </div>
       )}
 
-      {/* Editorial Hero Identity Card */}
+      {/* Redesigned Split Profile Layout (Photo Left | Big Lemon Milk Name + Interactive Details Right) */}
       <div className="bg-white dark:bg-[#252b35] rounded-3xl border border-slate-200/90 dark:border-[#373e4b] shadow-xs overflow-hidden">
-        {/* Theme-Synced Cover Banner */}
-        <div
-          className="h-28 sm:h-32 relative overflow-hidden bg-brand-gradient"
-        >
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 opacity-25"
-            style={{
-              backgroundImage:
-                'radial-gradient(circle at 18% 25%, rgba(255,255,255,0.45) 0%, transparent 45%), radial-gradient(circle at 85% 80%, rgba(15,23,42,0.45) 0%, transparent 55%)',
-            }}
-          />
-          <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/20 to-transparent" />
-        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-[296px_1fr]">
+          {/* LEFT COLUMN: Portrait Photo Showcase & Photo Controls */}
+          <div className="bg-slate-50/85 dark:bg-[#1e242e] border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-[#373e4b] p-6 sm:p-7 flex flex-col items-center justify-center gap-5">
+            <div className="relative group w-48 h-48 sm:w-56 sm:h-56 lg:w-full lg:max-w-[236px] aspect-square rounded-3xl ring-4 ring-white dark:ring-[#2d3544] shadow-md overflow-hidden bg-[#DBDBDB] dark:bg-[#2d3544]">
+              <img
+                src={resolveProfileAvatar(avatar || currentUser.avatar)}
+                alt={name || 'Profile Photo'}
+                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
 
-        <div className="px-6 pb-6 pt-0 relative">
-          <div className="flex flex-col md:flex-row md:items-end justify-between -mt-12 mb-5 gap-4">
-            <div className="flex flex-col sm:flex-row sm:items-end gap-4">
-              {/* Avatar Frame */}
-              <div className="relative group w-24 h-24 rounded-2xl ring-4 ring-white dark:ring-[#252b35] shadow-lg overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
-                <img
-                  src={avatar || currentUser.avatar}
-                  alt={name}
-                  className="w-full h-full object-cover"
-                />
-
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="absolute inset-0 bg-slate-950/65 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center text-white transition-opacity cursor-pointer"
-                  title="Upload photo"
-                >
-                  <Camera className="w-4 h-4 mb-0.5" />
-                  <span className="text-[10px] font-bold">Change</span>
-                </button>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
-              </div>
-
-              {/* Primary Identity Block */}
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h2 className="text-2xl sm:text-[26px] font-extrabold text-slate-950 dark:text-white tracking-tight leading-tight">
-                    {name || 'User'}
-                  </h2>
-                  {currentUser.role === 'Student' && (currentUser.idNumber || idNumber) && (
-                    <span className="font-mono text-sm font-extrabold px-2.5 py-0.5 rounded-lg bg-brand-light text-brand border border-brand/30 tabular-nums">
-                      {currentUser.idNumber || idNumber}
-                    </span>
-                  )}
-                  {currentUser.role === 'Faculty' && (
-                    <span className="font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-[#1b222c] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#373e4b] flex items-center gap-1.5 tabular-nums">
-                      <Lock className="w-3 h-3 text-brand" />
-                      <span>{currentUser.idNumber || currentUser.employeeId || idNumber || 'FAC-2026-ACTIVE'}</span>
-                    </span>
-                  )}
-                </div>
-
-                {/* Clean Unboxed Metadata Line */}
-                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 flex-wrap font-medium">
-                  <span className="font-bold text-brand">{currentUser.role}</span>
-                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                  <span className="flex items-center gap-1">
-                    <Building className="w-3.5 h-3.5 text-slate-400" />
-                    {department}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                  <span className="flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                    {campus}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Photo Action Controls */}
-            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#373e4b] bg-slate-50/70 dark:bg-[#1e232d] hover:bg-slate-100 dark:hover:bg-[#2a3240] text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="no-theme-btn absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-1.5 text-white transition-opacity cursor-pointer"
+                title="Upload profile photo"
               >
-                <Upload className="w-3.5 h-3.5 text-brand" />
+                <Camera className="w-6 h-6" />
+                <span className="text-xs font-bold tracking-wide">Change Photo</span>
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+            </div>
+
+            {/* Photo Actions Directly Under Portrait */}
+            <div className="w-full max-w-[236px] flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#3f4959] bg-white dark:bg-[#262e3a] hover:border-brand hover:text-brand text-slate-800 dark:text-slate-100 font-bold text-xs transition-all cursor-pointer shadow-2xs"
+              >
+                <Upload className="w-4 h-4 text-brand shrink-0" />
                 <span>Upload Photo</span>
               </button>
 
@@ -447,100 +462,303 @@ export const ProfileModule: React.FC = () => {
                 type="button"
                 onClick={() => setShowAvatarPresets(!showAvatarPresets)}
                 className={cn(
-                  'flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap',
+                  'w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer',
                   showAvatarPresets
                     ? 'bg-brand text-white border-brand shadow-xs'
-                    : 'border-slate-200 dark:border-[#373e4b] bg-slate-50/70 dark:bg-[#1e232d] hover:bg-slate-100 dark:hover:bg-[#2a3240] text-slate-700 dark:text-slate-200'
+                    : 'border-slate-200 dark:border-[#3f4959] bg-white dark:bg-[#262e3a] hover:border-brand text-slate-800 dark:text-slate-100'
                 )}
               >
-                <Sparkles className={cn('w-3.5 h-3.5', showAvatarPresets ? 'text-white' : 'text-brand')} />
+                <Sparkles className={cn('w-4 h-4 shrink-0', showAvatarPresets ? 'text-white' : 'text-brand')} />
                 <span>Avatar Presets</span>
+              </button>
+
+              {avatar !== EMPTY_PROFILE_AVATAR && (
+                <button
+                  type="button"
+                  onClick={() => setAvatar(EMPTY_PROFILE_AVATAR)}
+                  className="no-theme-btn w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 font-semibold text-[11px] transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>Remove Photo</span>
+                </button>
+              )}
+            </div>
+
+            {/* Clean Unboxed Account Role Caption */}
+            <div className="text-center space-y-0.5 pt-1 border-t border-slate-200/75 dark:border-[#373e4b] w-full max-w-[236px]">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-brand">
+                {currentUser.role} Portal
+              </p>
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {campus}
+              </p>
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN: LEMON MILK Bold Name + Interactive Large-Font Main Details */}
+          <div className="p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            {/* Name Header Block (LEMON MILK Bold applied ONLY to Name) */}
+            <div className="space-y-2.5 border-b border-slate-200/80 dark:border-[#373e4b] pb-5">
+              <div className="flex items-start justify-between gap-3">
+                <h2 className="font-lemon-milk text-3xl sm:text-4xl lg:text-[2.75rem] xl:text-[3.1rem] leading-[1.08] text-slate-950 dark:text-white break-words">
+                  {name || 'User'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => jumpToProfileField('profile-name-input')}
+                  className="no-theme-btn shrink-0 mt-1 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-500 dark:text-slate-300 hover:text-brand hover:bg-slate-100 dark:hover:bg-[#313a47] transition-colors cursor-pointer"
+                  title="Edit your display name"
+                >
+                  <span>Edit</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm sm:text-base font-semibold text-slate-600 dark:text-slate-300">
+                <span className="font-bold text-brand">{currentUser.role}</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span>{department}</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span>{campus}</span>
+              </div>
+            </div>
+
+            {/* Interactive Main Details Grid (Big Readable Typography < Name) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* 1. Primary Email (Click to Copy) */}
+              <button
+                type="button"
+                onClick={() => handleCopyDetail('email', primaryEmailDisplay)}
+                className="no-theme-btn group text-left p-4 rounded-2xl border border-slate-200/90 dark:border-[#3b4554] bg-slate-50/70 dark:bg-[#1e242e]/85 hover:bg-white dark:hover:bg-[#2c3442] hover:border-brand hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <Mail className="w-3.5 h-3.5 text-brand shrink-0" />
+                    <span>Primary Account</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 group-hover:text-brand transition-colors shrink-0">
+                    {copiedField === 'email' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <p className="text-base sm:text-lg lg:text-[1.15rem] font-extrabold text-slate-900 dark:text-white leading-snug break-all">
+                  {primaryEmailDisplay}
+                </p>
+              </button>
+
+              {/* 2. Permanent ID / Enrollment Number (Click to Copy) */}
+              <button
+                type="button"
+                onClick={() => handleCopyDetail('id', resolvedIdDisplay)}
+                className="no-theme-btn group text-left p-4 rounded-2xl border border-slate-200/90 dark:border-[#3b4554] bg-slate-50/70 dark:bg-[#1e242e]/85 hover:bg-white dark:hover:bg-[#2c3442] hover:border-brand hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {currentUser.role === 'Faculty' || currentUser.role === 'Director' ? (
+                      <Lock className="w-3.5 h-3.5 text-brand shrink-0" />
+                    ) : (
+                      <Hash className="w-3.5 h-3.5 text-brand shrink-0" />
+                    )}
+                    <span>
+                      {currentUser.role === 'Director'
+                        ? 'Permanent Director ID'
+                        : currentUser.role === 'Faculty'
+                        ? 'Permanent Faculty ID'
+                        : currentUser.role === 'Student'
+                        ? 'Enrollment Number'
+                        : 'Employee ID'}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 group-hover:text-brand transition-colors shrink-0">
+                    {copiedField === 'id' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <p className="text-base sm:text-lg lg:text-[1.15rem] font-extrabold font-mono tabular-nums text-slate-900 dark:text-white leading-snug break-words">
+                  {resolvedIdDisplay}
+                </p>
+              </button>
+
+              {/* 3. Role & Designation / Academic Track (Click to Edit) */}
+              <button
+                type="button"
+                onClick={() =>
+                  jumpToProfileField(
+                    currentUser.role === 'Student'
+                      ? 'profile-program-input'
+                      : 'profile-designation-input'
+                  )
+                }
+                className="no-theme-btn group text-left p-4 rounded-2xl border border-slate-200/90 dark:border-[#3b4554] bg-slate-50/70 dark:bg-[#1e242e]/85 hover:bg-white dark:hover:bg-[#2c3442] hover:border-brand hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {currentUser.role === 'Student' ? (
+                      <GraduationCap className="w-3.5 h-3.5 text-brand shrink-0" />
+                    ) : (
+                      <Briefcase className="w-3.5 h-3.5 text-brand shrink-0" />
+                    )}
+                    <span>
+                      {currentUser.role === 'Student' ? 'Academic Program' : 'Role & Designation'}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-400 group-hover:text-brand transition-colors shrink-0">
+                    <span>Update</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+                <p className="text-base sm:text-lg lg:text-[1.15rem] font-extrabold text-slate-900 dark:text-white leading-snug break-words">
+                  {resolvedRoleTrack}
+                </p>
+              </button>
+
+              {/* 4. Department & Campus (Click to Edit) */}
+              <button
+                type="button"
+                onClick={() => jumpToProfileField('profile-department-select')}
+                className="no-theme-btn group text-left p-4 rounded-2xl border border-slate-200/90 dark:border-[#3b4554] bg-slate-50/70 dark:bg-[#1e242e]/85 hover:bg-white dark:hover:bg-[#2c3442] hover:border-brand hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <Building className="w-3.5 h-3.5 text-brand shrink-0" />
+                    <span>Department</span>
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-400 group-hover:text-brand transition-colors shrink-0">
+                    <span>Change</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+                <p className="text-base sm:text-lg lg:text-[1.15rem] font-extrabold text-slate-900 dark:text-white leading-snug break-words">
+                  {department}
+                </p>
+              </button>
+
+              {/* 5. Mobile Phone & Verification (Click to Verify/Edit) */}
+              <button
+                type="button"
+                onClick={() => jumpToProfileField('profile-phone-input')}
+                className="no-theme-btn group text-left p-4 rounded-2xl border border-slate-200/90 dark:border-[#3b4554] bg-slate-50/70 dark:bg-[#1e242e]/85 hover:bg-white dark:hover:bg-[#2c3442] hover:border-brand hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <Phone className="w-3.5 h-3.5 text-brand shrink-0" />
+                    <span>Phone & Verification</span>
+                  </span>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 text-[11px] font-bold shrink-0',
+                      isPhoneVerified
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    )}
+                  >
+                    {isPhoneVerified ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Verified</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        <span>Verify Now</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <p
+                  className={cn(
+                    'text-base sm:text-lg lg:text-[1.15rem] font-extrabold leading-snug break-words tabular-nums',
+                    phone
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-amber-600 dark:text-amber-400'
+                  )}
+                >
+                  {phone || 'Add & Verify Phone'}
+                </p>
+              </button>
+
+              {/* 6. Personal Quick Info: DOB & Blood Group (Click to Edit) */}
+              <button
+                type="button"
+                onClick={() => jumpToProfileField('profile-dob-input')}
+                className="no-theme-btn group text-left p-4 rounded-2xl border border-slate-200/90 dark:border-[#3b4554] bg-slate-50/70 dark:bg-[#1e242e]/85 hover:bg-white dark:hover:bg-[#2c3442] hover:border-brand hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <Calendar className="w-3.5 h-3.5 text-brand shrink-0" />
+                    <span>DOB & Blood Group</span>
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-400 group-hover:text-brand transition-colors shrink-0">
+                    <span>Edit</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+                <p className="text-base sm:text-lg lg:text-[1.15rem] font-extrabold text-slate-900 dark:text-white leading-snug break-words tabular-nums">
+                  {formattedDob} · {bloodGroup || 'O+'}
+                </p>
               </button>
             </div>
           </div>
+        </div>
 
-          {/* 3-Column Identity Summary Strip (Hairline Dividers, Zero Nested Cards) */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-[#373e4b] border-t border-slate-200/80 dark:border-[#373e4b] pt-4 text-xs">
-            <div className="py-2 sm:py-0 sm:pr-4 flex items-center justify-between sm:block">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Primary Account</span>
-              <p className="font-semibold text-slate-900 dark:text-white truncate sm:mt-0.5">
-                {firebaseUser?.email || currentUser.email || 'Not linked'}
-              </p>
-            </div>
-            <div className="py-2 sm:py-0 sm:px-4 flex items-center justify-between sm:block">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {currentUser.role === 'Student' ? 'Academic Track' : 'Role & Designation'}
-              </span>
-              <p className="font-semibold text-slate-900 dark:text-white truncate sm:mt-0.5">
-                {currentUser.role === 'Student'
-                  ? `${program} · Sem ${semester}`
-                  : designation || `${currentUser.role} Member`}
-              </p>
-            </div>
-            <div className="py-2 sm:py-0 sm:pl-4 flex items-center justify-between sm:block">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Phone Verification</span>
-              <p
-                className={cn(
-                  'font-bold sm:mt-0.5 flex items-center gap-1.5',
-                  isPhoneVerified ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
-                )}
+        {/* Avatar Presets Drawer (Full-Width Bottom Strip when Toggled) */}
+        {showAvatarPresets && (
+          <div className="px-6 sm:px-8 pb-6 pt-5 border-t border-slate-200/80 dark:border-[#373e4b] bg-slate-50/80 dark:bg-[#1e232d] animate-in fade-in duration-150">
+            <div className="flex items-center justify-between mb-3">
+              <p className="text-xs font-bold text-slate-800 dark:text-white">Choose Avatar Preset</p>
+              <button
+                type="button"
+                onClick={() => setShowAvatarPresets(false)}
+                className="no-theme-btn text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs p-1 cursor-pointer"
               >
-                {isPhoneVerified ? (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Verified {phone ? `· ${phone}` : ''}</span>
-                  </>
-                ) : (
-                  <>
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>Pending Verification</span>
-                  </>
-                )}
-              </p>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2.5">
+              {SKETCH_AVATAR_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setAvatar(preset.src);
+                    setShowAvatarPresets(false);
+                  }}
+                  className={cn(
+                    'no-theme-btn group flex flex-col items-center p-2 rounded-xl border-2 transition-all hover:scale-105 bg-white dark:bg-[#252b35] text-center cursor-pointer',
+                    avatar === preset.src
+                      ? 'border-brand ring-2 ring-brand/30 shadow-xs'
+                      : 'border-slate-200 dark:border-[#373e4b] hover:border-slate-300'
+                  )}
+                >
+                  <div className="w-12 h-12 rounded-full overflow-hidden shrink-0 border border-slate-200/70 dark:border-[#373e4b] bg-slate-50 dark:bg-[#1e232d]">
+                    <img src={preset.src} alt={preset.label} className="w-full h-full object-cover" />
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-800 dark:text-slate-200 mt-1 truncate max-w-[70px]">
+                    {preset.label}
+                  </span>
+                </button>
+              ))}
             </div>
           </div>
-
-          {/* Avatar Presets Drawer */}
-          {showAvatarPresets && (
-            <div className="mt-5 p-4 rounded-2xl bg-slate-50 dark:bg-[#1e232d] border border-slate-200 dark:border-[#373e4b] animate-in fade-in duration-150">
-              <div className="flex items-center justify-between mb-2">
-                <p className="text-xs font-bold text-slate-800 dark:text-white">Choose Avatar Preset</p>
-                <button
-                  type="button"
-                  onClick={() => setShowAvatarPresets(false)}
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs p-1 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2.5 mt-2">
-                {SKETCH_AVATAR_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      setAvatar(preset.src);
-                      setShowAvatarPresets(false);
-                    }}
-                    className={cn(
-                      'group flex flex-col items-center p-2 rounded-xl border-2 transition-all hover:scale-105 bg-white dark:bg-[#252b35] text-center cursor-pointer',
-                      avatar === preset.src
-                        ? 'border-brand ring-2 ring-brand/30 shadow-xs'
-                        : 'border-slate-200 dark:border-[#373e4b] hover:border-slate-300'
-                    )}
-                  >
-                    <div className="w-12 h-12 rounded-full overflow-hidden shrink-0 border border-slate-200/70 dark:border-[#373e4b] bg-slate-50 dark:bg-[#1e232d]">
-                      <img src={preset.src} alt={preset.label} className="w-full h-full object-cover" />
-                    </div>
-                    <span className="text-[10px] font-semibold text-slate-800 dark:text-slate-200 mt-1 truncate max-w-[70px]">
-                      {preset.label}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Main Form Sections */}
@@ -628,6 +846,7 @@ export const ProfileModule: React.FC = () => {
                 <div className="relative flex-1 group">
                   <PhoneCall className="w-4 h-4 text-slate-400 group-focus-within:text-brand transition-colors absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    id="profile-phone-input"
                     type="tel"
                     placeholder="+1 (555) 234-5678"
                     value={phone}
@@ -635,7 +854,10 @@ export const ProfileModule: React.FC = () => {
                       setPhone(e.target.value);
                       if (isPhoneVerified) setIsPhoneVerified(false);
                     }}
-                    className="w-full pl-10 pr-3.5 py-2.5 text-xs font-medium"
+                    className={cn(
+                      'w-full pl-10 pr-3.5 py-2.5 text-xs font-medium transition-shadow',
+                      highlightedField === 'profile-phone-input' && 'ring-2 ring-brand rounded-xl'
+                    )}
                   />
                 </div>
 
@@ -765,11 +987,15 @@ export const ProfileModule: React.FC = () => {
               <div className="relative group">
                 <User className="w-4 h-4 text-slate-400 group-focus-within:text-brand transition-colors absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  id="profile-name-input"
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full pl-10 pr-3.5 py-2.5 text-xs font-medium"
+                  className={cn(
+                    'w-full pl-10 pr-3.5 py-2.5 text-xs font-medium transition-shadow',
+                    highlightedField === 'profile-name-input' && 'ring-2 ring-brand rounded-xl'
+                  )}
                 />
               </div>
             </div>
@@ -777,7 +1003,9 @@ export const ProfileModule: React.FC = () => {
             {/* ID Number */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">
-                {currentUser.role === 'Faculty'
+                {currentUser.role === 'Director'
+                  ? 'Permanent Director ID'
+                  : currentUser.role === 'Faculty'
                   ? 'Permanent Faculty ID'
                   : currentUser.role === 'Student'
                   ? 'Enrollment Number'
@@ -788,25 +1016,28 @@ export const ProfileModule: React.FC = () => {
                 <input
                   type="text"
                   placeholder="ID Number"
-                  disabled={currentUser.role === 'Faculty'}
+                  disabled={currentUser.role === 'Faculty' || currentUser.role === 'Director'}
                   value={
-                    currentUser.role === 'Faculty'
-                      ? currentUser.idNumber || currentUser.employeeId || idNumber || 'FAC-2026-ACTIVE'
+                    currentUser.role === 'Faculty' || currentUser.role === 'Director'
+                      ? currentUser.idNumber ||
+                        currentUser.employeeId ||
+                        idNumber ||
+                        (currentUser.role === 'Director' ? 'DIR-2026-ACTIVE' : 'FAC-2026-ACTIVE')
                       : idNumber
                   }
                   onChange={(e) => {
-                    if (currentUser.role !== 'Faculty') {
+                    if (currentUser.role !== 'Faculty' && currentUser.role !== 'Director') {
                       setIdNumber(e.target.value);
                     }
                   }}
                   className={cn(
                     'w-full pl-10 py-2.5 text-xs font-mono font-bold transition-colors',
-                    currentUser.role === 'Faculty'
+                    currentUser.role === 'Faculty' || currentUser.role === 'Director'
                       ? 'cursor-not-allowed select-none pr-28'
                       : 'pr-3.5'
                   )}
                 />
-                {currentUser.role === 'Faculty' && (
+                {(currentUser.role === 'Faculty' || currentUser.role === 'Director') && (
                   <span className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
                     <Lock className="w-3 h-3 text-slate-500" />
                     Permanent
@@ -821,9 +1052,13 @@ export const ProfileModule: React.FC = () => {
                 Department
               </label>
               <select
+                id="profile-department-select"
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-xs font-medium border rounded-xl focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand"
+                className={cn(
+                  'w-full px-3.5 py-2.5 text-xs font-medium border rounded-xl focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand transition-shadow',
+                  highlightedField === 'profile-department-select' && 'ring-2 ring-brand'
+                )}
               >
                 <option value="Computer Science & Engineering">Computer Science & Engineering</option>
                 <option value="Electrical & Electronics">Electrical & Electronics</option>
@@ -861,11 +1096,15 @@ export const ProfileModule: React.FC = () => {
                   <div className="relative group">
                     <GraduationCap className="w-4 h-4 text-slate-400 group-focus-within:text-brand transition-colors absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      id="profile-program-input"
                       type="text"
                       placeholder="e.g. B.Tech Computer Science"
                       value={program}
                       onChange={(e) => setProgram(e.target.value)}
-                      className="w-full pl-10 pr-3.5 py-2.5 text-xs font-medium"
+                      className={cn(
+                        'w-full pl-10 pr-3.5 py-2.5 text-xs font-medium transition-shadow',
+                        highlightedField === 'profile-program-input' && 'ring-2 ring-brand rounded-xl'
+                      )}
                     />
                   </div>
                 </div>
@@ -893,11 +1132,15 @@ export const ProfileModule: React.FC = () => {
                   Designation
                 </label>
                 <input
+                  id="profile-designation-input"
                   type="text"
                   placeholder="e.g. Associate Professor"
                   value={designation}
                   onChange={(e) => setDesignation(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs font-medium"
+                  className={cn(
+                    'w-full px-3.5 py-2.5 text-xs font-medium transition-shadow',
+                    highlightedField === 'profile-designation-input' && 'ring-2 ring-brand rounded-xl'
+                  )}
                 />
               </div>
             )}
@@ -910,10 +1153,14 @@ export const ProfileModule: React.FC = () => {
               <div className="relative group">
                 <Calendar className="w-4 h-4 text-slate-400 group-focus-within:text-brand transition-colors absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  id="profile-dob-input"
                   type="date"
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
-                  className="w-full pl-10 pr-3.5 py-2.5 text-xs font-medium"
+                  className={cn(
+                    'w-full pl-10 pr-3.5 py-2.5 text-xs font-medium transition-shadow',
+                    highlightedField === 'profile-dob-input' && 'ring-2 ring-brand rounded-xl'
+                  )}
                 />
               </div>
             </div>
@@ -1051,7 +1298,15 @@ export const ProfileModule: React.FC = () => {
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-1">
+              <input
+                type="password"
+                value={newAdminPassword}
+                onChange={(e) => setNewAdminPassword(e.target.value)}
+                placeholder="New password (min 6 chars)"
+                autoComplete="new-password"
+                className="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-slate-950/60 dark:bg-[#181c24] border border-white/10 text-xs text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-1 focus:ring-brand"
+              />
               <button
                 type="button"
                 disabled={syncPwdLoading}
@@ -1072,7 +1327,7 @@ export const ProfileModule: React.FC = () => {
                 ) : (
                   <ShieldCheck className="w-3.5 h-3.5" />
                 )}
-                <span>Sync Credentials</span>
+                <span>Update Password</span>
               </button>
             </div>
           </div>

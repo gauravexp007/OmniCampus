@@ -14,11 +14,110 @@ service cloud.firestore {
     function isFaculty() {
       return isAuthenticated()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Faculty';
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['Faculty', 'Director']
+        && (
+          !('approvalStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+        );
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && (
+          request.auth.token.email in ['fab.gaurav007@gmail.com', 'uk143918@gmail.com']
+          || (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Admin'
+          )
+        );
     }
 
     function isValidId(docId) {
       return docId is string && docId.size() > 0 && docId.size() <= 128;
+    }
+
+    function isSafeSelfUserCreate(data) {
+      let requestedRole = ('role' in data) ? data.role : 'Student';
+      return requestedRole in ['Student', 'Faculty', 'Director']
+        && ('approvalStatus' in data)
+        && data.approvalStatus == 'pending';
+    }
+
+    function isSafeSelfUserUpdate() {
+      let oldRole = ('role' in resource.data) ? resource.data.role : 'Student';
+      let newRole = ('role' in request.resource.data) ? request.resource.data.role : oldRole;
+      let oldStatus = ('approvalStatus' in resource.data) ? resource.data.approvalStatus : 'approved';
+      let newStatus = ('approvalStatus' in request.resource.data) ? request.resource.data.approvalStatus : oldStatus;
+      let unchangedPrivileges = (newRole == oldRole) && (newStatus == oldStatus);
+      let requestingPendingRole = (newRole in ['Student', 'Faculty', 'Director']) && (newStatus == 'pending');
+      return newRole != 'Admin'
+        && (unchangedPrivileges || requestingPendingRole);
+    }
+
+    function isValidRoleApprovalRequest(data) {
+      return data.keys().hasAll(['id', 'uid', 'name', 'email', 'requestedRole', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id',
+          'uid',
+          'name',
+          'email',
+          'requestedRole',
+          'department',
+          'designation',
+          'employeeId',
+          'status',
+          'authProvider',
+          'createdAt',
+          'updatedAt',
+          'reviewedAt',
+          'reviewedBy',
+          'rejectedReason'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 150
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 160
+        && data.requestedRole in ['Student', 'Faculty', 'Director']
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && (!('department' in data) || (data.department is string && data.department.size() <= 150))
+        && (!('designation' in data) || (data.designation is string && data.designation.size() <= 100))
+        && (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 64))
+        && (!('authProvider' in data) || data.authProvider in ['password', 'google'])
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 160))
+        && (!('rejectedReason' in data) || (data.rejectedReason is string && data.rejectedReason.size() <= 500));
+    }
+
+    function isValidAdmissionFormConfig(data) {
+      return data.keys().hasAll(['id', 'formId', 'title', 'responderUri', 'editUri', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'formId',
+          'title',
+          'responderUri',
+          'editUri',
+          'createdAt',
+          'updatedAt',
+          'createdByEmail',
+          'createdByUid',
+          'lastSyncedAt',
+          'totalSyncedResponses',
+          'fieldQuestionIds'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.formId is string && data.formId.size() > 0 && data.formId.size() <= 200
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.responderUri is string && data.responderUri.size() > 0 && data.responderUri.size() <= 1000
+        && data.editUri is string && data.editUri.size() > 0 && data.editUri.size() <= 1000
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 160))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64))
+        && (!('totalSyncedResponses' in data) || (data.totalSyncedResponses is number && data.totalSyncedResponses >= 0))
+        && (!('fieldQuestionIds' in data) || data.fieldQuestionIds is map);
     }
 
     function isValidLecturePlan(data) {
@@ -29,6 +128,8 @@ service cloud.firestore {
           'date',
           'timeSlot',
           'topicName',
+          'unit',
+          'program',
           'courseCode',
           'courseTitle',
           'semester',
@@ -64,6 +165,8 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
         && (!('serialNo' in data) || data.serialNo is number)
         && (!('timeSlot' in data) || (data.timeSlot is string && data.timeSlot.size() <= 64))
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 150))
+        && (!('program' in data) || (data.program is string && data.program.size() <= 150))
         && (!('courseCode' in data) || (data.courseCode is string && data.courseCode.size() <= 64))
         && (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 200))
         && (!('semester' in data) || (data.semester is number && data.semester >= 1 && data.semester <= 12))
@@ -95,11 +198,41 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Users Collection
+    // Users Collection (Strict anti-self-escalation & Admin approval enforcement)
     match /users/{userId} {
-      allow read: if true;
-      allow create, update: if isAuthenticated() && (request.auth.uid == userId || !exists(/databases/$(database)/documents/users/$(userId)));
-      allow delete: if false;
+      allow get: if isAuthenticated() && (isOwner(userId) || isAdmin() || isFaculty());
+      allow list: if isAdmin() || isFaculty();
+      allow create: if isAuthenticated()
+        && isValidId(userId)
+        && (isAdmin() || (isOwner(userId) && isSafeSelfUserCreate(request.resource.data)));
+      allow update: if isAuthenticated()
+        && isValidId(userId)
+        && (isAdmin() || (isOwner(userId) && isSafeSelfUserUpdate()));
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Director & Faculty Sign-Up Access Requests (Admin-approved gate)
+    match /role_requests/{requestId} {
+      allow get: if isAuthenticated() && isValidId(requestId) && (isAdmin() || request.auth.uid == requestId);
+      allow list: if isAdmin();
+      allow create: if isAuthenticated()
+        && isValidId(requestId)
+        && isValidRoleApprovalRequest(request.resource.data)
+        && requestId == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow update: if isAuthenticated()
+        && isValidId(requestId)
+        && isValidRoleApprovalRequest(request.resource.data)
+        && (
+          isAdmin()
+          || (
+            requestId == request.auth.uid
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.status == 'pending'
+          )
+        );
+      allow delete: if isAdmin() && isValidId(requestId);
     }
 
     // User Uploaded Files Collection (Strictly private to the uploading user)
@@ -173,6 +306,15 @@ service cloud.firestore {
     match /admissions/{candidateId} {
       allow read: if isAuthenticated();
       allow create, update, delete: if isAuthenticated();
+    }
+
+    // Admission Google Registration Forms Config (Admin-managed)
+    match /admission_forms/{formConfigId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAdmin()
+        && isValidId(formConfigId)
+        && isValidAdmissionFormConfig(request.resource.data);
+      allow delete: if isAdmin() && isValidId(formConfigId);
     }
 
     // Official Documents Collection
@@ -269,7 +411,8 @@ service cloud.firestore {
 
     // System Credentials Collection (Protected Database Storage)
     match /system_credentials/{docId} {
-      allow read, write: if isAuthenticated() && request.auth.token.email == 'fab.gaurav007@gmail.com';
+      allow read, write: if isAuthenticated()
+        && request.auth.token.email in ['fab.gaurav007@gmail.com', 'uk143918@gmail.com'];
     }
   }
 }

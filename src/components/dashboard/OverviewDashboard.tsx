@@ -27,6 +27,10 @@ import {
   LayoutGrid,
   MapPin,
   ClipboardList,
+  QrCode,
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { ERPModuleId } from '../../types';
@@ -35,6 +39,7 @@ import { DashboardAnalyticsSection } from './DashboardAnalyticsSection';
 import { FacultyDashboardBlocks } from './FacultyDashboardBlocks';
 import { AnimatedCounter } from '../common/DribbbleAnimations';
 import { RightSideModal } from '../common/RightSideModal';
+import { AdmissionQRFormPanel } from '../modules/AdmissionQRFormPanel';
 import {
   useDashboardLayout,
   DashboardPresetId,
@@ -45,6 +50,7 @@ import {
   parseSingleTimeString,
   parseTimeToMinutes,
   formatMinutesToTime,
+  formatSlotCourseSemester,
 } from '../timetable/TimetableTypes';
 import { normalizeToTenScale } from '../../utils/cgpaScale';
 
@@ -60,6 +66,7 @@ interface PrimaryStatBlock {
   prefix?: string;
   suffix?: string;
   decimals?: number;
+  customMetric?: React.ReactNode;
   tag: string;
   icon: React.ComponentType<{ className?: string }>;
   iconColor: string;
@@ -75,6 +82,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     faculty,
     courses,
     attendanceRecords,
+    facultyAttendanceRecords,
+    studentAttendanceRecords,
     timetableSlots,
     exams,
     results,
@@ -85,10 +94,108 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     currentUser,
   } = useERP();
 
+  // Compute today's live Present & Absent faculty counts for Admin dashboard card
+  const todayFacultyStats = React.useMemo(() => {
+    const todayIso = new Date().toISOString().split('T')[0];
+    const todayRecords = facultyAttendanceRecords.filter((rec) => rec.date === todayIso);
+    const matchedIds = new Set<string>();
+    let present = 0;
+    let absent = 0;
+
+    faculty.forEach((f) => {
+      const cleanName = (f.name || '').trim().toLowerCase();
+      const cleanEmp = (f.employeeId || '').trim().toLowerCase();
+      const rec = todayRecords.find(
+        (r) =>
+          r.facultyId === f.id ||
+          (cleanEmp && (r.employeeId || '').trim().toLowerCase() === cleanEmp) ||
+          (cleanName && (r.facultyName || '').trim().toLowerCase() === cleanName)
+      );
+      if (rec) matchedIds.add(rec.id);
+      const isPresent =
+        rec !== undefined &&
+        (rec.status === 'Present' || rec.status === 'In Lecture' || rec.status === 'Late');
+      if (isPresent) present += 1;
+      else absent += 1;
+    });
+
+    todayRecords.forEach((rec) => {
+      if (matchedIds.has(rec.id)) return;
+      const isPresent =
+        rec.status === 'Present' || rec.status === 'In Lecture' || rec.status === 'Late';
+      if (isPresent) present += 1;
+      else absent += 1;
+    });
+
+    return { present, absent, total: present + absent };
+  }, [faculty, facultyAttendanceRecords]);
+
   const missedLectureCount = React.useMemo(
     () => lecturePlans.filter((l) => l.status === 'missed').length,
     [lecturePlans]
   );
+
+  // Director oversight summary: how many faculty applied student attendance today vs pending
+  const directorOversightStats = React.useMemo(() => {
+    const todayIso = new Date().toISOString().split('T')[0];
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const todayDayName = dayNames[new Date(`${todayIso}T00:00:00`).getDay()];
+
+    let appliedCount = 0;
+    let notAppliedCount = 0;
+    let noClassCount = 0;
+
+    faculty.forEach((member) => {
+      const cleanName = (member.name || '').trim().toLowerCase();
+      const cleanEmail = (member.email || '').trim().toLowerCase();
+      const cleanEmp = (member.employeeId || '').trim().toLowerCase();
+      const cleanId = (member.id || '').trim().toLowerCase();
+
+      const memberSlots = timetableSlots.filter((slot) => {
+        const slotFacId = (slot.facultyId || '').trim().toLowerCase();
+        const slotEmail = (slot.facultyEmail || '').trim().toLowerCase();
+        const slotInstructor = (slot.instructor || '').trim().toLowerCase();
+        return (
+          (cleanEmp && slotFacId === cleanEmp) ||
+          slotFacId === cleanId ||
+          (cleanEmail && slotEmail === cleanEmail) ||
+          (cleanName && slotInstructor === cleanName)
+        );
+      });
+      const todaySlots = memberSlots.filter((s) => s.day === todayDayName);
+      const assignedCodes = new Set(
+        [...(member.coursesAssigned || []), ...memberSlots.map((s) => s.courseCode)]
+          .map((c) => (c || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+
+      const hasMarkedToday = studentAttendanceRecords.some((rec) => {
+        if (rec.date !== todayIso) return false;
+        if (rec.markedBy !== 'Faculty' && rec.markedBy !== 'Director') return false;
+        const markedByName = (rec.markedByName || '').trim().toLowerCase();
+        const markedById = (rec.markedById || '').trim().toLowerCase();
+        const courseCode = (rec.courseCode || '').trim().toLowerCase();
+        return (
+          (cleanName && markedByName === cleanName) ||
+          (cleanEmail && markedByName === cleanEmail) ||
+          (cleanId && markedById === cleanId) ||
+          (cleanEmp && markedById === cleanEmp) ||
+          (!markedByName && !markedById && assignedCodes.has(courseCode))
+        );
+      });
+
+      if (hasMarkedToday) appliedCount += 1;
+      else if (todaySlots.length > 0) notAppliedCount += 1;
+      else noClassCount += 1;
+    });
+
+    return {
+      totalFaculty: faculty.length,
+      appliedCount,
+      notAppliedCount,
+      noClassCount,
+    };
+  }, [faculty, timetableSlots, studentAttendanceRecords]);
 
   const {
     isEditMode,
@@ -97,6 +204,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     applyDashboardPreset,
     applyPreset,
   } = useDashboardLayout();
+  const [isAdmissionQrOpen, setIsAdmissionQrOpen] = useState(false);
 
   const totalFeeRevenue = transactions
     .filter((t) => t.status === 'Paid')
@@ -160,7 +268,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       ];
     }
 
-    if (role === 'Faculty') {
+    if (role === 'Faculty' || role === 'Director') {
       return [
         {
           id: 'todays_lectures',
@@ -214,12 +322,38 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       },
       {
         id: 'faculty_directory',
-        title: 'Faculty Directory',
-        value: faculty.length || 86,
-        tag: 'Academic Staff',
+        title: "Today's Faculty Attendance",
+        value: todayFacultyStats.total,
+        customMetric: (
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="inline-flex items-baseline gap-1.5">
+              <span className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 tracking-tight tabular-nums">
+                {todayFacultyStats.present}
+              </span>
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                Present
+              </span>
+            </div>
+            <span className="text-slate-300 dark:text-slate-600 font-bold">/</span>
+            <div className="inline-flex items-baseline gap-1.5">
+              <span className="text-2xl sm:text-3xl font-black text-rose-600 dark:text-rose-400 tracking-tight tabular-nums">
+                {todayFacultyStats.absent}
+              </span>
+              <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                Absent
+              </span>
+            </div>
+          </div>
+        ),
+        tag: `Faculty Attendance Register (${todayFacultyStats.total} Total)`,
         icon: Users,
         iconColor: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400 border border-indigo-500/20',
-        onClick: () => onNavigate('faculty'),
+        onClick: () => {
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem('omnicampus_admin_attendance_tab', 'faculty');
+          }
+          onNavigate('attendance');
+        },
       },
       {
         id: 'admissions_intake',
@@ -241,7 +375,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         onClick: () => onNavigate('finance'),
       },
     ];
-  }, [role, courses, lecturePlans, avgAttendance, attendanceRecords, timetableSlots, studentResult, results, students, faculty, admissions, totalFeeRevenue, onNavigate]);
+  }, [role, courses, lecturePlans, avgAttendance, attendanceRecords, timetableSlots, studentResult, results, students, todayFacultyStats, admissions, totalFeeRevenue, onNavigate]);
 
   // Hold & Drag Layout Customization State for the 4 Blocks
   const storageKey = `omnicampus_statblock_order_${role}`;
@@ -455,12 +589,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           ===================================================================== */}
       <div
         className={cn(
-          'relative theme-header-banner rounded-3xl p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 overflow-visible transition-all',
+          'relative theme-header-banner rounded-3xl p-5 sm:p-6 shadow-xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3.5 sm:gap-4 overflow-visible transition-all',
           isCustomizationMenuOpen ? 'z-50' : 'z-20'
         )}
       >
-        <div className="space-y-1 relative z-10">
-          <h2 className="text-xl md:text-2xl font-bold text-slate-950 dark:text-white tracking-tight">
+        <div className="space-y-1 min-w-0 relative z-10">
+          <h2 className="text-xl md:text-2xl font-bold text-slate-950 dark:text-white tracking-tight break-words">
             Welcome back, {currentUser.name}
           </h2>
           <p className="text-xs text-brand-dark/80 dark:text-[#a3f7bf] font-medium">
@@ -468,19 +602,19 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
 
-        {/* Action Controls - Customization inside 3 vertical dots at right corner */}
-        <div className="flex items-center gap-2 shrink-0 flex-wrap relative z-20">
+        {/* Action Controls - Flows into clean row layers when screen size shifts without overflowing */}
+        <div className="flex flex-wrap items-center xl:justify-end gap-2 min-w-0 max-w-full relative z-20">
           {role !== 'Faculty' && (
             <button
               type="button"
               id="dashboard-lecture-plan-btn"
               onClick={() => onNavigate('lectureplan')}
-              className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer"
+              className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer"
               title="Open Lecture Plan"
             >
-              <ClipboardList className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf]" />
+              <ClipboardList className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
               <span>Lecture Plan</span>
-              {role === 'Admin' && missedLectureCount > 0 && (
+              {(role === 'Admin' || role === 'Director') && missedLectureCount > 0 && (
                 <span className="ml-0.5 px-1.5 py-0.2 rounded-md bg-rose-600 text-white text-[10px] font-extrabold">
                   {missedLectureCount}
                 </span>
@@ -488,21 +622,34 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             </button>
           )}
 
+          {role === 'Admin' && (
+            <button
+              type="button"
+              id="dashboard-admission-qr-btn"
+              onClick={() => setIsAdmissionQrOpen(true)}
+              className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer"
+              title="Student Registration Google Form QR Code"
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
+              <span>Registration QR</span>
+            </button>
+          )}
+
           <button
             onClick={() => onNavigate('documents')}
-            className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer"
+            className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
             title="Document Vault"
           >
-            <HardDrive className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf]" />
+            <HardDrive className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
             <span>Vault</span>
           </button>
 
           <button
             onClick={onOpenAiCopilot}
-            className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer"
+            className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
             title="Campus Operations & Help Desk"
           >
-            <HelpCircle className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf]" />
+            <HelpCircle className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
             <span>Campus Desk</span>
           </button>
 
@@ -981,6 +1128,114 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         )}
       </AnimatePresence>
 
+      {/* DIRECTOR FACULTY OVERSIGHT & ATTENDANCE COMPLIANCE STRIP */}
+      {role === 'Director' && (
+        <div className="bg-white dark:bg-[#252b35] rounded-3xl p-4 sm:p-5 border border-slate-200 dark:border-[#373e4b] shadow-xs space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-brand-light dark:bg-brand/20 text-brand border border-brand/25 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-950 dark:text-white tracking-tight">
+                  Director Oversight &amp; Faculty Activity Monitor
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Live check on whether faculty members have applied today&apos;s student attendance, plus one-click access to their timetables and lecture plans.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    sessionStorage.setItem('omnicampus_director_attendance_tab', 'monitor');
+                  }
+                  onNavigate('attendance');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
+              >
+                <CalendarCheck2 className="w-3.5 h-3.5" />
+                <span>Attendance Monitor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('faculty')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-[#3f4959] bg-slate-50 dark:bg-[#1b212a] hover:border-brand hover:text-brand text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-brand" />
+                <span>Faculty Directory</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    sessionStorage.setItem('omnicampus_director_inspect_timetable', 'ALL');
+                  }
+                  onNavigate('timetable');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-[#3f4959] bg-slate-50 dark:bg-[#1b212a] hover:border-brand hover:text-brand text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <CalendarDays className="w-3.5 h-3.5 text-brand" />
+                <span>Faculty Timetables</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    sessionStorage.setItem('omnicampus_director_inspect_lectureplan', '{}');
+                  }
+                  onNavigate('lectureplan');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-[#3f4959] bg-slate-50 dark:bg-[#1b212a] hover:border-brand hover:text-brand text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-brand" />
+                <span>Faculty Lecture Plans</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-[#373e4b] border-t border-slate-100 dark:border-[#373e4b] pt-3 gap-y-2">
+            <div className="pr-4">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Total Faculty
+              </span>
+              <p className="text-xl font-black text-slate-950 dark:text-white tabular-nums mt-0.5">
+                {directorOversightStats.totalFaculty}
+              </p>
+            </div>
+            <div className="sm:px-4">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="w-3 h-3" />
+                Applied Att. Today
+              </span>
+              <p className="text-xl font-black text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5">
+                {directorOversightStats.appliedCount}
+              </p>
+            </div>
+            <div className="pr-4 sm:px-4">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="w-3 h-3" />
+                Not Applied Today
+              </span>
+              <p className="text-xl font-black text-rose-700 dark:text-rose-300 tabular-nums mt-0.5">
+                {directorOversightStats.notAppliedCount}
+              </p>
+            </div>
+            <div className="sm:pl-4">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Missed Lectures
+              </span>
+              <p className="text-xl font-black text-amber-700 dark:text-amber-300 tabular-nums mt-0.5">
+                {missedLectureCount}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* =========================================================================
           SECTION 1: TOP ROW
           - Left (7 cols):
@@ -993,7 +1248,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         {/* LEFT COLUMN: 4 RECTANGLE BLOCKS + TIMETABLE SECTION */}
         <div className="lg:col-span-7 xl:col-span-7 flex flex-col gap-4 relative">
           {/* FIRST FOUR BLOCKS (TWO UP, TWO DOWN) */}
-          {role === 'Faculty' ? (
+          {role === 'Faculty' || role === 'Director' ? (
             <FacultyDashboardBlocks
               blockOrder={blockOrder}
               draggedBlockId={draggedBlockId}
@@ -1087,14 +1342,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
                     {/* Middle: Bold Metric */}
                     <div className="my-1 relative z-10">
-                      <p className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight tabular-nums">
-                        <AnimatedCounter
-                          value={block.value}
-                          prefix={block.prefix}
-                          suffix={block.suffix}
-                          decimals={block.decimals}
-                        />
-                      </p>
+                      {block.customMetric ? (
+                        block.customMetric
+                      ) : (
+                        <p className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight tabular-nums">
+                          <AnimatedCounter
+                            value={block.value}
+                            prefix={block.prefix}
+                            suffix={block.suffix}
+                            decimals={block.decimals}
+                          />
+                        </p>
+                      )}
                     </div>
 
                     {/* Bottom: Divider line + Label */}
@@ -1247,21 +1506,21 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                               </span>
                             </div>
 
-                            {/* Lecture Name (Subject) - Bigger font size as requested */}
+                            {/* Lecture Name (Subject) - Bigger font size */}
                             <h4
-                              className="font-black text-base sm:text-lg tracking-tight leading-snug line-clamp-2 mb-2"
+                              className="font-black text-lg sm:text-xl tracking-tight leading-snug line-clamp-2 mb-2"
                               style={{ color: pal.darkMatchingColor }}
                             >
                               {slot.courseTitle}
                             </h4>
 
-                            {/* Class - Prominently Displayed as Big Text WITHOUT Block Layout */}
+                            {/* Course & Semester - Prominently Displayed */}
                             <div
-                              className="text-base sm:text-lg font-black tracking-tight flex items-center gap-2 mb-1.5"
+                              className="text-base sm:text-[17px] font-black tracking-tight flex items-center gap-2 mb-1.5"
                               style={{ color: pal.darkMatchingColor }}
                             >
                               <GraduationCap className="w-5 h-5 shrink-0" style={{ color: pal.darkMatchingColor }} />
-                              <span>Class: {slot.batch || 'CS-A'}</span>
+                              <span>{formatSlotCourseSemester(slot)}</span>
                             </div>
 
                             {/* Instructor */}
@@ -1460,6 +1719,36 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Admin-only Student Registration QR Code Modal */}
+      {role === 'Admin' && (
+        <RightSideModal
+          isOpen={isAdmissionQrOpen}
+          onClose={() => setIsAdmissionQrOpen(false)}
+          maxWidthClass="max-w-2xl"
+        >
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 className="text-sm font-bold text-slate-900">
+              Student Admission Registration QR
+            </h3>
+            <button
+              type="button"
+              onClick={() => setIsAdmissionQrOpen(false)}
+              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <AdmissionQRFormPanel
+            compact
+            onOpenAdmissions={() => {
+              setIsAdmissionQrOpen(false);
+              onNavigate('admissions');
+            }}
+          />
+        </RightSideModal>
+      )}
     </div>
   );
 };

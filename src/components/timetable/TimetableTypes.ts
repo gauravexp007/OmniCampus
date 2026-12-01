@@ -313,18 +313,29 @@ export const CLASS_GRID_BANDS: ClassGridBand[] = [
   { id: '16:00', startMin: 960, endMin: 1005, durationMin: 45, label: '4:00 PM', endLabel: '4:45 PM', isLunch: false },
 ];
 
-// Standard non-lunch lecture time slot presets (strictly within 09:15 AM - 04:45 PM, excluding 01:00 PM - 02:00 PM)
-export const LECTURE_TIME_SLOT_PRESETS: { label: string; startMin: number; duration: number }[] = [
+// Strict allowed durations for timetable lectures: 1 hour (60 mins) or 2 hours (120 mins)
+export const ALLOWED_TIMETABLE_DURATIONS = [60, 120] as const;
+export type AllowedTimetableDuration = (typeof ALLOWED_TIMETABLE_DURATIONS)[number];
+
+export function isValidTimetableDuration(durationMinutes?: number | null): boolean {
+  return durationMinutes === 60 || durationMinutes === 120;
+}
+
+export function normalizeTimetableDuration(durationMinutes?: number | null): 60 | 120 {
+  if (durationMinutes === 120) return 120;
+  if (durationMinutes === 60) return 60;
+  return typeof durationMinutes === 'number' && durationMinutes >= 105 ? 120 : 60;
+}
+
+// Standard non-lunch lecture time slot presets (strictly 1-hour or 2-hour within 09:15 AM - 04:45 PM, excluding 01:00 PM - 02:00 PM)
+export const LECTURE_TIME_SLOT_PRESETS: { label: string; startMin: number; duration: 60 | 120 }[] = [
   { label: '09:15 AM - 10:15 AM', startMin: 9 * 60 + 15, duration: 60 },
-  { label: '09:15 AM - 10:45 AM', startMin: 9 * 60 + 15, duration: 90 },
+  { label: '09:15 AM - 11:15 AM', startMin: 9 * 60 + 15, duration: 120 },
   { label: '10:15 AM - 11:15 AM', startMin: 10 * 60 + 15, duration: 60 },
-  { label: '10:45 AM - 12:15 PM', startMin: 10 * 60 + 45, duration: 90 },
-  { label: '11:30 AM - 01:00 PM', startMin: 11 * 60 + 30, duration: 90 },
+  { label: '11:00 AM - 01:00 PM', startMin: 11 * 60, duration: 120 },
   { label: '12:00 PM - 01:00 PM', startMin: 12 * 60, duration: 60 },
   { label: '02:00 PM - 03:00 PM', startMin: 14 * 60, duration: 60 },
-  { label: '02:00 PM - 03:30 PM', startMin: 14 * 60, duration: 90 },
   { label: '02:00 PM - 04:00 PM', startMin: 14 * 60, duration: 120 },
-  { label: '03:15 PM - 04:45 PM', startMin: 15 * 60 + 15, duration: 90 },
   { label: '03:45 PM - 04:45 PM', startMin: 15 * 60 + 45, duration: 60 },
 ];
 
@@ -400,3 +411,400 @@ export function detectTimetableConflicts(slots: TimetableSlot[]): TimetableConfl
 
   return conflicts;
 }
+
+export const TIMETABLE_PROGRAMS: string[] = [
+  'B.Tech CSE',
+  'B.Tech AI & ML',
+  'B.Tech ECE',
+  'B.Tech Robotics',
+  'B.Tech Mechanical',
+  'B.Tech Aerospace',
+  'B.Tech Civil',
+  'B.Tech Biomedical',
+  'BCA',
+  'MCA',
+  'BBA',
+  'MBA',
+  'B.Sc Computer Science',
+  'M.Tech CSE',
+];
+
+export const TIMETABLE_SEMESTERS: number[] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+const CODE_PREFIX_PROGRAM_MAP: Record<string, string> = {
+  CSE: 'B.Tech CSE',
+  CS: 'B.Tech CSE',
+  AI: 'B.Tech AI & ML',
+  ML: 'B.Tech AI & ML',
+  DS: 'B.Tech AI & ML',
+  ECE: 'B.Tech ECE',
+  EC: 'B.Tech ECE',
+  EE: 'B.Tech ECE',
+  ROB: 'B.Tech Robotics',
+  MECH: 'B.Tech Mechanical',
+  ME: 'B.Tech Mechanical',
+  AERO: 'B.Tech Aerospace',
+  AE: 'B.Tech Aerospace',
+  BME: 'B.Tech Biomedical',
+  BIO: 'B.Tech Biomedical',
+  CIV: 'B.Tech Civil',
+  CE: 'B.Tech Civil',
+  BCA: 'BCA',
+  MCA: 'MCA',
+  BBA: 'BBA',
+  MBA: 'MBA',
+};
+
+export function inferSlotProgramAndSemester(slot?: Partial<TimetableSlot> | null): {
+  program: string;
+  semester: number;
+} {
+  const rawProgram = (slot?.program || '').trim();
+  const rawBatch = (slot?.batch || '').trim();
+  const rawCode = (slot?.courseCode || '').trim().toUpperCase();
+
+  // 1. Resolve semester
+  let semester = typeof slot?.semester === 'number' && slot.semester >= 1 && slot.semester <= 8
+    ? Math.floor(slot.semester)
+    : 0;
+
+  if (!semester) {
+    const semMatch = `${rawProgram} ${rawBatch}`.match(/sem(?:ester)?\s*[-:.]?\s*(\d+)/i);
+    if (semMatch) {
+      const parsed = parseInt(semMatch[1], 10);
+      if (parsed >= 1 && parsed <= 8) semester = parsed;
+    }
+  }
+
+  if (!semester && rawCode) {
+    // Extract first digit of 3-digit course code like CS-601 -> Sem 6, EC-401 -> Sem 4
+    const numMatch = rawCode.match(/(\d{3})/);
+    if (numMatch) {
+      const firstDigit = parseInt(numMatch[1][0], 10);
+      if (firstDigit >= 1 && firstDigit <= 8) semester = firstDigit;
+    }
+  }
+
+  if (!semester) semester = 6;
+
+  // 2. Resolve course/program name
+  let program = rawProgram
+    .replace(/\s*[·|-]?\s*\(?sem(?:ester)?\s*\d+\)?/i, '')
+    .trim();
+
+  if (!program && rawBatch && !/^(all batches|class\s+[a-z]{1,5}[- ]?[a-z0-9]|batch\s+[a-z]{1,5}[- ]?[a-z0-9]|[a-z]{1,4}-[a-z0-9])$/i.test(rawBatch)) {
+    const cleanedBatch = rawBatch
+      .replace(/^class\s*:\s*/i, '')
+      .replace(/\s*[·|-]?\s*\(?sem(?:ester)?\s*\d+\)?/i, '')
+      .trim();
+    if (cleanedBatch && !/^class\s+/i.test(cleanedBatch) && !/^batch\s+/i.test(cleanedBatch)) {
+      program = cleanedBatch;
+    }
+  }
+
+  if (!program) {
+    // Check course code prefix first (e.g. CS-601 -> B.Tech CSE)
+    const codePrefixMatch = rawCode.match(/^([A-Z]{2,5})/);
+    if (codePrefixMatch && CODE_PREFIX_PROGRAM_MAP[codePrefixMatch[1]]) {
+      program = CODE_PREFIX_PROGRAM_MAP[codePrefixMatch[1]];
+    }
+  }
+
+  if (!program && rawBatch) {
+    // Check batch shorthand (e.g. "Class CS-A" or "Batch EC-A")
+    const batchCodeMatch = rawBatch.toUpperCase().match(/\b(CSE|CS|AI|ECE|EC|ROB|MECH|ME|AERO|BME|CIV|CE|BCA|MCA|BBA|MBA)\b/);
+    if (batchCodeMatch && CODE_PREFIX_PROGRAM_MAP[batchCodeMatch[1]]) {
+      program = CODE_PREFIX_PROGRAM_MAP[batchCodeMatch[1]];
+    }
+  }
+
+  if (!program) {
+    program = 'B.Tech CSE';
+  }
+
+  return { program, semester };
+}
+
+export function formatSlotCourseSemester(slot?: Partial<TimetableSlot> | null): string {
+  const { program, semester } = inferSlotProgramAndSemester(slot);
+  return `${program} · Sem ${semester}`;
+}
+
+// Strict 1-Hour (60 min) & 2-Hour (120 min) Lecture Plan Time Slot Presets
+// Strictly within 09:15 AM - 04:45 PM and excluding mandatory 01:00 PM - 02:00 PM Lunch Break
+export interface LecturePlanTimeSlotPreset {
+  label: string;
+  startMin: number;
+  duration: 60 | 120;
+  durationHours: 1 | 2;
+}
+
+export const LECTURE_PLAN_TIME_SLOTS: LecturePlanTimeSlotPreset[] = [
+  // 1-Hour Lecture Slots
+  { label: '09:15 AM - 10:15 AM', startMin: 9 * 60 + 15, duration: 60, durationHours: 1 },
+  { label: '10:15 AM - 11:15 AM', startMin: 10 * 60 + 15, duration: 60, durationHours: 1 },
+  { label: '11:15 AM - 12:15 PM', startMin: 11 * 60 + 15, duration: 60, durationHours: 1 },
+  { label: '12:00 PM - 01:00 PM', startMin: 12 * 60, duration: 60, durationHours: 1 },
+  { label: '02:00 PM - 03:00 PM', startMin: 14 * 60, duration: 60, durationHours: 1 },
+  { label: '03:00 PM - 04:00 PM', startMin: 15 * 60, duration: 60, durationHours: 1 },
+  { label: '03:45 PM - 04:45 PM', startMin: 15 * 60 + 45, duration: 60, durationHours: 1 },
+  // 2-Hour Lecture Slots
+  { label: '09:15 AM - 11:15 AM', startMin: 9 * 60 + 15, duration: 120, durationHours: 2 },
+  { label: '10:15 AM - 12:15 PM', startMin: 10 * 60 + 15, duration: 120, durationHours: 2 },
+  { label: '11:00 AM - 01:00 PM', startMin: 11 * 60, duration: 120, durationHours: 2 },
+  { label: '02:00 PM - 04:00 PM', startMin: 14 * 60, duration: 120, durationHours: 2 },
+  { label: '02:45 PM - 04:45 PM', startMin: 14 * 60 + 45, duration: 120, durationHours: 2 },
+];
+
+export function getLectureSlotDurationHours(timeSlot?: string): 1 | 2 | null {
+  if (!timeSlot) return null;
+  const { start, end } = parseTimeToMinutes(timeSlot);
+  const diff = end - start;
+  if (diff === 60) return 1;
+  if (diff === 120) return 2;
+  return null;
+}
+
+export function isValidLecturePlanDuration(timeSlot?: string): boolean {
+  return getLectureSlotDurationHours(timeSlot) !== null;
+}
+
+export interface SemesterSubjectOption {
+  code: string;
+  name: string;
+  defaultType?: TimetableSlot['type'];
+}
+
+export const CS_SEMESTER_SUBJECTS_CATALOG: Record<number, SemesterSubjectOption[]> = {
+  1: [
+    { code: 'CS-101', name: 'Engineering Mathematics I', defaultType: 'Lecture' },
+    { code: 'CS-102', name: 'Programming for Problem Solving', defaultType: 'Lecture' },
+    { code: 'CS-103', name: 'Digital Logic & Fundamentals', defaultType: 'Lecture' },
+    { code: 'CS-104', name: 'Engineering Physics', defaultType: 'Lecture' },
+    { code: 'CS-105L', name: 'C Programming Lab', defaultType: 'Lab' },
+    { code: 'CS-106L', name: 'Computer Hardware & Workshop Lab', defaultType: 'Lab' },
+  ],
+  2: [
+    { code: 'CS-201', name: 'Engineering Mathematics II', defaultType: 'Lecture' },
+    { code: 'CS-202', name: 'Data Structures & Algorithms', defaultType: 'Lecture' },
+    { code: 'CS-203', name: 'Object-Oriented Programming', defaultType: 'Lecture' },
+    { code: 'CS-204', name: 'Discrete Mathematics', defaultType: 'Lecture' },
+    { code: 'CS-205L', name: 'Data Structures Lab', defaultType: 'Lab' },
+    { code: 'CS-206L', name: 'Object-Oriented Programming Lab', defaultType: 'Lab' },
+  ],
+  3: [
+    { code: 'CS-301', name: 'Computer Organization & Architecture', defaultType: 'Lecture' },
+    { code: 'CS-302', name: 'Operating Systems', defaultType: 'Lecture' },
+    { code: 'CS-303', name: 'Database Management Systems', defaultType: 'Lecture' },
+    { code: 'CS-304', name: 'Theory of Computation', defaultType: 'Lecture' },
+    { code: 'CS-305L', name: 'Operating Systems Lab', defaultType: 'Lab' },
+    { code: 'CS-306L', name: 'DBMS Lab', defaultType: 'Lab' },
+  ],
+  4: [
+    { code: 'CS-401', name: 'Design & Analysis of Algorithms', defaultType: 'Lecture' },
+    { code: 'CS-402', name: 'Computer Networks', defaultType: 'Lecture' },
+    { code: 'CS-403', name: 'Software Engineering', defaultType: 'Lecture' },
+    { code: 'CS-404', name: 'Microprocessors & Interfacing', defaultType: 'Lecture' },
+    { code: 'CS-405L', name: 'Algorithms Lab', defaultType: 'Lab' },
+    { code: 'CS-406L', name: 'Computer Networks Lab', defaultType: 'Lab' },
+  ],
+  5: [
+    { code: 'CS-501', name: 'Compiler Design', defaultType: 'Lecture' },
+    { code: 'CS-502', name: 'Artificial Intelligence', defaultType: 'Lecture' },
+    { code: 'CS-503', name: 'Web Technologies', defaultType: 'Lecture' },
+    { code: 'CS-504', name: 'Computer Graphics', defaultType: 'Lecture' },
+    { code: 'CS-505L', name: 'Web Technologies Lab', defaultType: 'Lab' },
+    { code: 'CS-506L', name: 'Artificial Intelligence Lab', defaultType: 'Lab' },
+  ],
+  6: [
+    { code: 'CS-601', name: 'Machine Learning', defaultType: 'Lecture' },
+    { code: 'CS-602', name: 'Cloud Computing', defaultType: 'Lecture' },
+    { code: 'CS-603', name: 'Information & Network Security', defaultType: 'Lecture' },
+    { code: 'CS-604', name: 'Mobile Application Development', defaultType: 'Lecture' },
+    { code: 'CS-605', name: 'Deep Learning', defaultType: 'Lecture' },
+    { code: 'CS-606L', name: 'Machine Learning Lab', defaultType: 'Lab' },
+    { code: 'CS-607L', name: 'Cloud & Security Lab', defaultType: 'Lab' },
+  ],
+  7: [
+    { code: 'CS-701', name: 'Data Warehouse', defaultType: 'Lecture' },
+    { code: 'CS-702', name: 'Deep Learning', defaultType: 'Lecture' },
+    { code: 'CS-703', name: 'Distributed System', defaultType: 'Lecture' },
+    { code: 'CS-704', name: 'Big Data', defaultType: 'Lecture' },
+    { code: 'CS-705L', name: 'Deep Learning Lab', defaultType: 'Lab' },
+    { code: 'CS-706L', name: 'Minor Project Lab', defaultType: 'Lab' },
+  ],
+  8: [
+    { code: 'CS-801', name: 'Natural Language Processing', defaultType: 'Lecture' },
+    { code: 'CS-802', name: 'Blockchain & Decentralized Systems', defaultType: 'Lecture' },
+    { code: 'CS-803', name: 'Internet of Things', defaultType: 'Lecture' },
+    { code: 'CS-804', name: 'Software Testing & Quality Assurance', defaultType: 'Lecture' },
+    { code: 'CS-805L', name: 'Major Project & Dissertation', defaultType: 'Lab' },
+    { code: 'CS-806', name: 'Industrial Training Seminar', defaultType: 'Seminar' },
+  ],
+};
+
+const ECE_SEMESTER_SUBJECTS: Record<number, SemesterSubjectOption[]> = {
+  1: [
+    { code: 'EC-101', name: 'Basic Electronics Engineering', defaultType: 'Lecture' },
+    { code: 'EC-102', name: 'Engineering Mathematics I', defaultType: 'Lecture' },
+    { code: 'EC-103', name: 'Circuit Theory', defaultType: 'Lecture' },
+    { code: 'EC-104L', name: 'Basic Electronics Lab', defaultType: 'Lab' },
+  ],
+  2: [
+    { code: 'EC-201', name: 'Electronic Devices & Circuits', defaultType: 'Lecture' },
+    { code: 'EC-202', name: 'Digital System Design', defaultType: 'Lecture' },
+    { code: 'EC-203', name: 'Network Analysis & Synthesis', defaultType: 'Lecture' },
+    { code: 'EC-204L', name: 'Digital Electronics Lab', defaultType: 'Lab' },
+  ],
+  3: [
+    { code: 'EC-301', name: 'Analog Circuits', defaultType: 'Lecture' },
+    { code: 'EC-302', name: 'Signals & Systems', defaultType: 'Lecture' },
+    { code: 'EC-303', name: 'Electromagnetic Field Theory', defaultType: 'Lecture' },
+    { code: 'EC-304L', name: 'Analog Circuits Lab', defaultType: 'Lab' },
+  ],
+  4: [
+    { code: 'EC-401', name: 'Embedded Systems', defaultType: 'Lecture' },
+    { code: 'EC-402', name: 'Communication Systems', defaultType: 'Lecture' },
+    { code: 'EC-406', name: 'Digital Signal Processing', defaultType: 'Lecture' },
+    { code: 'EC-401L', name: 'Hardware & PCB Lab', defaultType: 'Lab' },
+  ],
+  5: [
+    { code: 'EC-501', name: 'Microcontrollers & Applications', defaultType: 'Lecture' },
+    { code: 'EC-502', name: 'VLSI Design', defaultType: 'Lecture' },
+    { code: 'EC-503', name: 'Control Systems Engineering', defaultType: 'Lecture' },
+    { code: 'EC-504L', name: 'VLSI & Embedded Lab', defaultType: 'Lab' },
+  ],
+  6: [
+    { code: 'EC-601', name: 'Microwave & Antenna Engineering', defaultType: 'Lecture' },
+    { code: 'EC-602', name: 'Wireless & Mobile Communication', defaultType: 'Lecture' },
+    { code: 'EC-603', name: 'Optical Fiber Communication', defaultType: 'Lecture' },
+    { code: 'EC-604L', name: 'Communication Systems Lab', defaultType: 'Lab' },
+  ],
+  7: [
+    { code: 'EC-701', name: 'IoT & Sensor Networks', defaultType: 'Lecture' },
+    { code: 'EC-702', name: 'Radar & Satellite Systems', defaultType: 'Lecture' },
+    { code: 'EC-703', name: 'Robotics & Automation', defaultType: 'Lecture' },
+    { code: 'EC-704L', name: 'IoT & Robotics Lab', defaultType: 'Lab' },
+  ],
+  8: [
+    { code: 'EC-801', name: '5G & Next-Gen Networks', defaultType: 'Lecture' },
+    { code: 'EC-802', name: 'Low Power VLSI Systems', defaultType: 'Lecture' },
+    { code: 'EC-803L', name: 'Capstone Hardware Project', defaultType: 'Lab' },
+  ],
+};
+
+const MECH_AERO_SEMESTER_SUBJECTS: Record<number, SemesterSubjectOption[]> = {
+  1: [
+    { code: 'ME-101', name: 'Engineering Mechanics', defaultType: 'Lecture' },
+    { code: 'ME-102', name: 'Engineering Graphics & CAD', defaultType: 'Lecture' },
+    { code: 'ME-103', name: 'Engineering Mathematics I', defaultType: 'Lecture' },
+    { code: 'ME-104L', name: 'Manufacturing Workshop Lab', defaultType: 'Lab' },
+  ],
+  2: [
+    { code: 'ME-201', name: 'Engineering Thermodynamics', defaultType: 'Lecture' },
+    { code: 'ME-202', name: 'Material Science & Metallurgy', defaultType: 'Lecture' },
+    { code: 'ME-203', name: 'Strength of Materials', defaultType: 'Lecture' },
+    { code: 'ME-204L', name: 'Materials Testing Lab', defaultType: 'Lab' },
+  ],
+  3: [
+    { code: 'ME-301', name: 'Kinematics of Machinery', defaultType: 'Lecture' },
+    { code: 'ME-302', name: 'Fluid Mechanics', defaultType: 'Lecture' },
+    { code: 'ME-303', name: 'Manufacturing Technology', defaultType: 'Lecture' },
+    { code: 'ME-304L', name: 'Fluid Mechanics Lab', defaultType: 'Lab' },
+  ],
+  4: [
+    { code: 'ME-401', name: 'Fluid Dynamics', defaultType: 'Lecture' },
+    { code: 'ME-408', name: 'Structural Mechanics', defaultType: 'Lecture' },
+    { code: 'ME-403', name: 'Heat & Mass Transfer', defaultType: 'Lecture' },
+    { code: 'ME-405L', name: 'Aerodynamics Lab', defaultType: 'Lab' },
+  ],
+  5: [
+    { code: 'ME-501', name: 'Dynamics of Machinery', defaultType: 'Lecture' },
+    { code: 'ME-502', name: 'Machine Design I', defaultType: 'Lecture' },
+    { code: 'ME-503', name: 'Propulsion & Gas Dynamics', defaultType: 'Lecture' },
+    { code: 'ME-504L', name: 'CAD/CAM Simulation Lab', defaultType: 'Lab' },
+  ],
+  6: [
+    { code: 'ME-601', name: 'Finite Element Analysis', defaultType: 'Lecture' },
+    { code: 'ME-602', name: 'Flight Mechanics & Control', defaultType: 'Lecture' },
+    { code: 'ME-603', name: 'Mechatronics & Robotics', defaultType: 'Lecture' },
+    { code: 'ME-604L', name: 'Thermal & Propulsion Lab', defaultType: 'Lab' },
+  ],
+  7: [
+    { code: 'ME-701', name: 'Computational Fluid Dynamics', defaultType: 'Lecture' },
+    { code: 'ME-702', name: 'Composite Materials', defaultType: 'Lecture' },
+    { code: 'ME-703', name: 'Industrial Automation', defaultType: 'Lecture' },
+    { code: 'ME-704L', name: 'CFD & CAE Lab', defaultType: 'Lab' },
+  ],
+  8: [
+    { code: 'ME-801', name: 'Additive Manufacturing', defaultType: 'Lecture' },
+    { code: 'ME-802', name: 'Operations Research & Management', defaultType: 'Lecture' },
+    { code: 'ME-803L', name: 'Major Engineering Project', defaultType: 'Lab' },
+  ],
+};
+
+const MANAGEMENT_SEMESTER_SUBJECTS: Record<number, SemesterSubjectOption[]> = {
+  1: [
+    { code: 'MG-101', name: 'Principles of Management', defaultType: 'Lecture' },
+    { code: 'MG-102', name: 'Managerial Economics', defaultType: 'Lecture' },
+    { code: 'MG-103', name: 'Financial Accounting', defaultType: 'Lecture' },
+    { code: 'MG-104', name: 'Business Communication', defaultType: 'Lecture' },
+  ],
+  2: [
+    { code: 'MG-201', name: 'Organizational Behavior', defaultType: 'Lecture' },
+    { code: 'MG-202', name: 'Marketing Management', defaultType: 'Lecture' },
+    { code: 'MG-203', name: 'Business Statistics & Analytics', defaultType: 'Lecture' },
+    { code: 'MG-204', name: 'Human Resource Management', defaultType: 'Lecture' },
+  ],
+  3: [
+    { code: 'MG-301', name: 'Corporate Finance', defaultType: 'Lecture' },
+    { code: 'MG-302', name: 'Operations & Supply Chain Management', defaultType: 'Lecture' },
+    { code: 'MG-303', name: 'Business Law & Ethics', defaultType: 'Lecture' },
+    { code: 'MG-304', name: 'Consumer Behavior', defaultType: 'Lecture' },
+  ],
+  4: [
+    { code: 'MG-401', name: 'Strategic Management', defaultType: 'Lecture' },
+    { code: 'MG-402', name: 'Digital Marketing & E-Commerce', defaultType: 'Lecture' },
+    { code: 'MG-403', name: 'International Business', defaultType: 'Lecture' },
+    { code: 'MG-404', name: 'Entrepreneurship & Venture Creation', defaultType: 'Seminar' },
+  ],
+  5: [
+    { code: 'MG-501', name: 'Investment & Portfolio Management', defaultType: 'Lecture' },
+    { code: 'MG-502', name: 'Business Intelligence & Decision Modeling', defaultType: 'Lecture' },
+    { code: 'MG-503', name: 'Brand & Product Management', defaultType: 'Lecture' },
+  ],
+  6: [
+    { code: 'MG-601', name: 'Corporate Governance & Leadership', defaultType: 'Lecture' },
+    { code: 'MG-602', name: 'Project Management', defaultType: 'Lecture' },
+    { code: 'MG-603', name: 'Capstone Business Dissertation', defaultType: 'Seminar' },
+  ],
+  7: [
+    { code: 'MG-701', name: 'Global Financial Markets', defaultType: 'Lecture' },
+    { code: 'MG-702', name: 'Enterprise Strategy Seminar', defaultType: 'Seminar' },
+  ],
+  8: [
+    { code: 'MG-801', name: 'Executive Management Practicum', defaultType: 'Seminar' },
+    { code: 'MG-802', name: 'Industry Consulting Project', defaultType: 'Lab' },
+  ],
+};
+
+export function getSubjectsForProgramSemester(
+  semester: number,
+  program?: string
+): SemesterSubjectOption[] {
+  const sem = Math.min(8, Math.max(1, Math.floor(Number(semester) || 1)));
+  const prog = (program || '').toLowerCase();
+
+  if (prog.includes('ece') || prog.includes('electronics') || prog.includes('robotics')) {
+    return ECE_SEMESTER_SUBJECTS[sem] || CS_SEMESTER_SUBJECTS_CATALOG[sem] || [];
+  }
+  if (prog.includes('mech') || prog.includes('aero')) {
+    return MECH_AERO_SEMESTER_SUBJECTS[sem] || CS_SEMESTER_SUBJECTS_CATALOG[sem] || [];
+  }
+  if (prog.includes('mba') || prog.includes('bba')) {
+    return MANAGEMENT_SEMESTER_SUBJECTS[sem] || CS_SEMESTER_SUBJECTS_CATALOG[sem] || [];
+  }
+  return CS_SEMESTER_SUBJECTS_CATALOG[sem] || [];
+}
+
+

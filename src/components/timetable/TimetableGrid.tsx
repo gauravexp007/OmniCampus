@@ -9,6 +9,7 @@ import {
   Minus,
   UtensilsCrossed,
   Lock,
+  GraduationCap,
 } from 'lucide-react';
 import { TimetableSlot } from '../../types';
 import {
@@ -23,6 +24,7 @@ import {
   LUNCH_BREAK_START_MIN,
   LUNCH_BREAK_END_MIN,
   LUNCH_BREAK_LABEL,
+  formatSlotCourseSemester,
 } from './TimetableTypes';
 
 interface TimetableGridProps {
@@ -51,7 +53,8 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
   batchFilter,
 }) => {
   // Exact linear vertical scaling for 09:15 AM to 04:45 PM (450 minutes)
-  const PX_PER_MIN = 1.9;
+  // 2.75 px/min gives 1-hour (60m) cards ~159px height so Course, Semester, Lecture Name & Footer never clip
+  const PX_PER_MIN = 2.75;
   const totalDayMinutes = CLASS_DAY_END_MIN - CLASS_DAY_START_MIN; // 450 mins
   const totalGridHeightPx = Math.round(totalDayMinutes * PX_PER_MIN);
 
@@ -64,7 +67,11 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
   // Active filter
   const filteredSlots = slots.filter((slot) => {
     if (categoryFilter && slot.type !== categoryFilter) return false;
-    if (batchFilter !== 'ALL' && slot.batch && slot.batch !== 'All Batches' && slot.batch !== batchFilter) {
+    if (
+      batchFilter !== 'ALL' &&
+      formatSlotCourseSemester(slot) !== batchFilter &&
+      slot.batch !== batchFilter
+    ) {
       return false;
     }
     return true;
@@ -72,7 +79,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
 
   const getSlotPosition = (slot: TimetableSlot) => {
     let startMin = CLASS_DAY_START_MIN;
-    let endMin = CLASS_DAY_START_MIN + 90;
+    let endMin = CLASS_DAY_START_MIN + 60;
 
     if (slot.startTime) {
       startMin = parseSingleTimeString(slot.startTime);
@@ -82,7 +89,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
       endMin = parsed.end;
     }
 
-    const duration = slot.durationMinutes || (endMin - startMin > 0 ? endMin - startMin : 90);
+    const duration = slot.durationMinutes || (endMin - startMin > 0 ? endMin - startMin : 60);
 
     // Clamp visual rendering cleanly inside 09:15 AM – 04:45 PM
     const clampedStart = Math.max(CLASS_DAY_START_MIN, Math.min(CLASS_DAY_END_MIN - 30, startMin));
@@ -90,7 +97,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
     const visibleDuration = Math.max(30, clampedEnd - clampedStart);
 
     const topPx = (clampedStart - CLASS_DAY_START_MIN) * PX_PER_MIN;
-    const heightPx = Math.max(48, visibleDuration * PX_PER_MIN - 6);
+    const heightPx = Math.max(128, visibleDuration * PX_PER_MIN - 6);
 
     return { topPx, heightPx, duration, startMin };
   };
@@ -119,7 +126,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
     <div className="relative bg-white dark:bg-[#2b2b2b] rounded-3xl border border-slate-200/90 dark:border-[#525252] shadow-sm overflow-hidden flex flex-col">
       {/* Scrollable Container with sticky header & sticky time column */}
       <div className="overflow-x-auto scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 relative z-10">
-        <div className="min-w-[860px] relative">
+        <div className="min-w-[1040px] relative">
           {/* =====================================================================
               COLUMN HEADERS: TIME + MONDAY TO FRIDAY (09:15 AM – 04:45 PM)
               ===================================================================== */}
@@ -360,7 +367,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                               color: pal.darkMatchingColor,
                               borderColor: `${pal.darkMatchingColor}35`,
                             } as React.CSSProperties}
-                            className={`timetable-card absolute left-1 right-1 rounded-2xl border transition-all duration-150 p-2 sm:p-2.5 flex flex-col justify-between overflow-hidden shadow-2xs hover:shadow-md cursor-pointer group select-none z-10 ${
+                            className={`timetable-card absolute left-1 right-1 rounded-2xl border transition-all duration-150 px-2.5 py-2 flex flex-col justify-between gap-1 overflow-hidden shadow-2xs hover:shadow-md cursor-pointer group select-none z-10 ${
                               pal.borderLight
                             } ${pal.borderDark} ${
                               isBeingDragged ? 'opacity-40 scale-95 ring-2 ring-slate-800' : ''
@@ -370,45 +377,50 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                               onSlotClick(slot);
                             }}
                           >
-                            {/* Top Row: Course Code, Type Badge & Class */}
-                            <div className="flex items-start justify-between gap-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
+                            {/* Top Row: Course Code, Type Badge, Duration & Course/Semester */}
+                            <div className="space-y-1 shrink-0">
+                              <div className="flex items-center justify-between gap-1">
+                                <div className="flex items-center gap-1 flex-wrap min-w-0">
+                                  <span
+                                    className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded-md shrink-0"
+                                    style={{ backgroundColor: `${pal.darkMatchingColor}18`, color: pal.darkMatchingColor }}
+                                  >
+                                    {slot.courseCode}
+                                  </span>
+                                  <span
+                                    className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded shrink-0"
+                                    style={{ backgroundColor: `${pal.darkMatchingColor}12`, color: pal.darkMatchingColor }}
+                                  >
+                                    {slot.type}
+                                  </span>
+                                </div>
+
+                                {/* Duration Badge */}
                                 <span
-                                  className="text-[10px] font-mono font-black px-2 py-0.5 rounded-md"
+                                  className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded shrink-0"
                                   style={{ backgroundColor: `${pal.darkMatchingColor}18`, color: pal.darkMatchingColor }}
                                 >
-                                  {slot.courseCode}
+                                  {duration === 60 ? '1h' : duration === 120 ? '2h' : `${duration}m`}
                                 </span>
-                                <span
-                                  className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded"
-                                  style={{ backgroundColor: `${pal.darkMatchingColor}12`, color: pal.darkMatchingColor }}
-                                >
-                                  {slot.type}
-                                </span>
-                                {slot.batch && (
-                                  <span
-                                    className="text-[10px] sm:text-xs font-black tracking-tight"
-                                    style={{ color: pal.darkMatchingColor }}
-                                  >
-                                    Class: {slot.batch}
-                                  </span>
-                                )}
                               </div>
 
-                              {/* Duration Badge */}
-                              <span
-                                className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded"
-                                style={{ backgroundColor: `${pal.darkMatchingColor}18`, color: pal.darkMatchingColor }}
+                              {/* Course & Semester Preview (full text visible without cutting off Sem) */}
+                              <div
+                                className="flex items-start gap-1 text-[13px] sm:text-sm font-black tracking-tight leading-tight pt-0.5"
+                                style={{ color: pal.darkMatchingColor }}
+                                title={formatSlotCourseSemester(slot)}
                               >
-                                {duration}m
-                              </span>
+                                <GraduationCap className="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-90" style={{ color: pal.darkMatchingColor }} />
+                                <span className="break-words leading-tight">{formatSlotCourseSemester(slot)}</span>
+                              </div>
                             </div>
 
-                            {/* Center: Course Title */}
-                            <div className="my-auto py-1">
+                            {/* Center: Lecture Name */}
+                            <div className="my-auto min-h-0 py-0.5">
                               <h4
-                                className="text-[13px] sm:text-sm font-black tracking-tight leading-snug line-clamp-2"
+                                className="text-[15px] sm:text-[17px] font-black tracking-tight leading-[1.18] line-clamp-2 break-words"
                                 style={{ color: pal.darkMatchingColor }}
+                                title={slot.courseTitle}
                               >
                                 {slot.courseTitle}
                               </h4>
@@ -416,7 +428,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
 
                             {/* Bottom Row: Room, Instructor, and Hover Quick Actions */}
                             <div
-                              className="pt-1 border-t flex items-center justify-between gap-1 text-[10px] font-bold"
+                              className="pt-1 border-t flex items-center justify-between gap-1 text-[10px] font-bold shrink-0"
                               style={{ borderColor: `${pal.darkMatchingColor}20`, color: pal.darkMatchingColor }}
                             >
                               <div className="flex items-center gap-2 truncate font-bold" style={{ color: pal.darkMatchingColor }}>
@@ -438,24 +450,28 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                 >
                                   <button
                                     type="button"
-                                    title="Decrease duration by 30 mins"
+                                    title="Set duration to 1 Hour (60 mins)"
+                                    disabled={duration === 60}
                                     onClick={() => {
-                                      if (duration > 30) {
-                                        onSlotResize(slot.id, duration - 30);
+                                      if (duration !== 60) {
+                                        onSlotResize(slot.id, 60);
                                       }
                                     }}
-                                    className="p-1 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-slate-700 dark:text-slate-200 cursor-pointer"
+                                    className="p-1 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed rounded text-slate-700 dark:text-slate-200 cursor-pointer"
                                   >
                                     <Minus className="w-2.5 h-2.5" />
                                   </button>
 
                                   <button
                                     type="button"
-                                    title="Extend duration by 30 mins"
+                                    title="Set duration to 2 Hours (120 mins)"
+                                    disabled={duration === 120}
                                     onClick={() => {
-                                      onSlotResize(slot.id, duration + 30);
+                                      if (duration !== 120) {
+                                        onSlotResize(slot.id, 120);
+                                      }
                                     }}
-                                    className="p-1 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-slate-700 dark:text-slate-200 cursor-pointer"
+                                    className="p-1 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed rounded text-slate-700 dark:text-slate-200 cursor-pointer"
                                   >
                                     <Plus className="w-2.5 h-2.5" />
                                   </button>

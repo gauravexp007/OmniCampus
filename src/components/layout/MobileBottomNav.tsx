@@ -185,14 +185,42 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    {role === 'Faculty' ? 'Mark class attendance' : 'Check attendance percentages & sessions'}
+                    {role === 'Director'
+                      ? 'Mark class attendance & monitor faculty compliance'
+                      : role === 'Faculty'
+                      ? 'Mark class attendance'
+                      : 'Check attendance percentages & sessions'}
                   </p>
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-slate-400" />
             </button>
 
-            {/* Students Directory (Admin / Faculty) */}
+            {/* Faculty Directory (Admin / Director) */}
+            {(role === 'Admin' || role === 'Director') && (
+              <button
+                onClick={() => navigateAndClose('faculty')}
+                className={cn(
+                  'flex items-center justify-between p-3 rounded-xl border text-left transition-all',
+                  currentModule === 'faculty'
+                    ? 'bg-indigo-50/80 border-indigo-200 text-indigo-900'
+                    : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
+                )}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-lg bg-violet-100 text-violet-700">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-xs">Faculty Directory & Activity</span>
+                    <p className="text-[11px] text-slate-500 mt-0.5">Inspect faculty timetables, lecture plans & attendance</p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </button>
+            )}
+
+            {/* Students Directory (Admin / Director / Faculty) */}
             {role !== 'Student' && (
               <button
                 onClick={() => navigateAndClose('students')}

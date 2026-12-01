@@ -540,7 +540,7 @@ export const AcademicDocumentsSection: React.FC = () => {
         fileDataUrl: formState.fileDataUrl,
         uploadedByRole: role,
         facultyName: currentUser.name || undefined,
-        facultyId: role === 'Faculty' ? currentUser.idNumber || undefined : undefined,
+        facultyId: role === 'Faculty' || role === 'Director' ? currentUser.idNumber || undefined : undefined,
       });
 
       setIsModalOpen(false);
@@ -597,7 +597,7 @@ export const AcademicDocumentsSection: React.FC = () => {
 
   const canDeleteDocument = (docItem: DocumentRecord) => {
     if (isStudent) return false;
-    if (role === 'Admin' || role === 'Faculty') return true;
+    if (role === 'Admin' || role === 'Faculty' || role === 'Director') return true;
     return Boolean(firebaseUser?.uid && docItem.uploadedByUid === firebaseUser.uid);
   };
 

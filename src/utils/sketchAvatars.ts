@@ -5,7 +5,16 @@ const createSvgDataUri = (svgContent: string): string => {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svgContent.trim().replace(/\s+/g, ' '))}`;
 };
 
-// Common SVG template wrapper ensuring clean circular clipping
+// Default Instagram-style empty user profile photo silhouette (used when no custom photo is set)
+export const EMPTY_PROFILE_AVATAR = createSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <rect width="100" height="100" fill="#DBDBDB" />
+  <circle cx="50" cy="37" r="18" fill="#FFFFFF" />
+  <path d="M16 94 C18 71 32 61 50 61 C68 61 82 71 84 94 L84 100 L16 100 Z" fill="#FFFFFF" />
+</svg>
+`);
+
+// Common SVG template wrapper ensuring clean circular clipping for optional avatar presets
 const wrapAvatar = (content: string): string => `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
   <defs>
@@ -328,13 +337,32 @@ export const AVATAR_16_CURLY_HOODIE = createSvgDataUri(wrapAvatar(`
   <path d="M68 34 C69 46 66 56 64 68 C62 56 61 46 62 34 Z" fill="#193354" />
 `));
 
-// Role-based defaults matching the user's demo image archetypes
-export const SKETCH_ADMIN = AVATAR_01_ADMIN_MUSTACHE;
-export const SKETCH_FACULTY = AVATAR_11_BEARD_FACULTY;
-export const SKETCH_STUDENT = AVATAR_09_GLASSES_SCHOLAR;
+// Default empty profile photo (Instagram-style no-photo silhouette) for all roles
+export const SKETCH_ADMIN = EMPTY_PROFILE_AVATAR;
+export const SKETCH_FACULTY = EMPTY_PROFILE_AVATAR;
+export const SKETCH_STUDENT = EMPTY_PROFILE_AVATAR;
 
-// Full 16-Avatar Collection representing all profiles from the user's reference image
+// Legacy default cartoon SVGs that should automatically migrate to the empty silhouette
+export const LEGACY_DEFAULT_SKETCH_AVATARS = new Set<string>([
+  AVATAR_01_ADMIN_MUSTACHE,
+  AVATAR_11_BEARD_FACULTY,
+  AVATAR_09_GLASSES_SCHOLAR,
+]);
+
+export const isEmptyOrLegacyDefaultAvatar = (avatar?: string | null): boolean => {
+  if (!avatar || typeof avatar !== 'string' || !avatar.trim()) return true;
+  if (avatar.includes('unsplash.com')) return true;
+  if (LEGACY_DEFAULT_SKETCH_AVATARS.has(avatar)) return true;
+  return false;
+};
+
+export const resolveProfileAvatar = (avatar?: string | null): string => {
+  return isEmptyOrLegacyDefaultAvatar(avatar) ? EMPTY_PROFILE_AVATAR : (avatar as string);
+};
+
+// Avatar preset collection (Empty default silhouette listed first)
 export const SKETCH_AVATAR_PRESETS = [
+  { id: 'empty_profile', label: 'No Photo', role: 'All', src: EMPTY_PROFILE_AVATAR },
   { id: 'avatar_01', label: 'Executive Admin', role: 'Admin', src: AVATAR_01_ADMIN_MUSTACHE },
   { id: 'avatar_02', label: 'Bangs Silhouette', role: 'Student', src: AVATAR_02_BANGS_WOMAN },
   { id: 'avatar_03', label: 'Polo Scholar', role: 'Student', src: AVATAR_03_POLO_STUDENT },
@@ -353,8 +381,6 @@ export const SKETCH_AVATAR_PRESETS = [
   { id: 'avatar_16', label: 'Curly Hoodie', role: 'Student', src: AVATAR_16_CURLY_HOODIE },
 ];
 
-export const getSketchAvatar = (role?: string): string => {
-  if (role === 'Admin') return AVATAR_01_ADMIN_MUSTACHE;
-  if (role === 'Faculty') return AVATAR_11_BEARD_FACULTY;
-  return AVATAR_09_GLASSES_SCHOLAR;
+export const getSketchAvatar = (_role?: string): string => {
+  return EMPTY_PROFILE_AVATAR;
 };

@@ -43,9 +43,9 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
   {
     id: 'cs-ai-sem6',
     department: 'Computer Science & AI',
-    program: 'Computer Science (Sem 6)',
+    program: 'B.Tech CSE',
     semester: 6,
-    batch: 'Class CS-A',
+    batch: 'B.Tech CSE · Sem 6',
     subjects: [
       {
         code: 'CS-601',
@@ -53,7 +53,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 0,
         room: 'Auditorium Alpha',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-blue',
         weeklySessions: 3,
       },
@@ -63,7 +63,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 1,
         room: 'Turing Hall 301',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-purple',
         weeklySessions: 3,
       },
@@ -83,7 +83,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 0,
         room: 'Hall 204',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-peach',
         weeklySessions: 2,
       },
@@ -102,9 +102,9 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
   {
     id: 'ec-robotics-sem4',
     department: 'Electronics & Robotics',
-    program: 'Electronics Engineering (Sem 4)',
+    program: 'B.Tech ECE',
     semester: 4,
-    batch: 'Class EC-A',
+    batch: 'B.Tech ECE · Sem 4',
     subjects: [
       {
         code: 'EC-401',
@@ -112,7 +112,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 2,
         room: 'Tesla Wing 204',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-yellow',
         weeklySessions: 3,
       },
@@ -132,7 +132,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 0,
         room: 'Faraday Hall 102',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-blue',
         weeklySessions: 3,
       },
@@ -142,7 +142,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 1,
         room: 'Robotics Bay 02',
         type: 'Tutorial',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-amber',
         weeklySessions: 2,
       },
@@ -151,9 +151,9 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
   {
     id: 'me-aero-sem4',
     department: 'Mechanical & Aerospace',
-    program: 'Aerospace Engineering (Sem 4)',
+    program: 'B.Tech Aerospace',
     semester: 4,
-    batch: 'Class ME-A',
+    batch: 'B.Tech Aerospace · Sem 4',
     subjects: [
       {
         code: 'ME-401',
@@ -161,7 +161,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 1,
         room: 'Aerospace Wing 302',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-blue',
         weeklySessions: 3,
       },
@@ -181,7 +181,7 @@ const CURRICULA_TEMPLATES: CurriculaTemplate[] = [
         preferredFacultyIndex: 0,
         room: 'Newton Hall 201',
         type: 'Lecture',
-        durationMinutes: 90,
+        durationMinutes: 60,
         colorTheme: 'pastel-peach',
         weeklySessions: 3,
       },
@@ -259,22 +259,24 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
       days.forEach((day, dayIndex) => {
         let lectureCount = 0;
 
-        // Period 1 (09:15 AM - 10:45 AM)
+        // Period 1 (09:15 AM - 10:15 AM, 1 Hour)
         if (lectures.length > 0 && lectureCount < maxLecturesPerDay) {
           const item = lectures.shift()!;
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p1-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '09:15 AM - 10:45 AM',
+            time: '09:15 AM - 10:15 AM',
             startTime: '09:15 AM',
-            endTime: '10:45 AM',
-            durationMinutes: 90,
+            endTime: '10:15 AM',
+            durationMinutes: 60,
             courseCode: item.code,
             courseTitle: item.title,
             instructor: item.instructor,
             facultyId: item.facultyId,
             facultyEmail: item.facultyEmail,
             room: item.room,
+            program: selectedTemplate.program,
+            semester: selectedTemplate.semester,
             batch: selectedTemplate.batch,
             type: item.type,
             colorTheme: item.colorTheme,
@@ -285,38 +287,42 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p1-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '09:15 AM - 10:45 AM',
+            time: '09:15 AM - 10:15 AM',
             startTime: '09:15 AM',
-            endTime: '10:45 AM',
-            durationMinutes: 90,
+            endTime: '10:15 AM',
+            durationMinutes: 60,
             courseCode: item.code,
             courseTitle: item.title,
             instructor: item.instructor,
             facultyId: item.facultyId,
             facultyEmail: item.facultyEmail,
             room: item.room,
+            program: selectedTemplate.program,
+            semester: selectedTemplate.semester,
             batch: selectedTemplate.batch,
             type: item.type,
             colorTheme: item.colorTheme,
           });
         }
 
-        // Period 2 (11:15 AM - 12:45 PM)
+        // Period 2 (11:15 AM - 12:15 PM, 1 Hour)
         if (lectures.length > 0 && lectureCount < maxLecturesPerDay) {
           const item = lectures.shift()!;
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p2-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '11:15 AM - 12:45 PM',
+            time: '11:15 AM - 12:15 PM',
             startTime: '11:15 AM',
-            endTime: '12:45 PM',
-            durationMinutes: 90,
+            endTime: '12:15 PM',
+            durationMinutes: 60,
             courseCode: item.code,
             courseTitle: item.title,
             instructor: item.instructor,
             facultyId: item.facultyId,
             facultyEmail: item.facultyEmail,
             room: item.room,
+            program: selectedTemplate.program,
+            semester: selectedTemplate.semester,
             batch: selectedTemplate.batch,
             type: item.type,
             colorTheme: item.colorTheme,
@@ -325,7 +331,7 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
         }
 
         // Daily Lunch Break (01:00 PM - 02:00 PM) is automatically reserved across all days.
-        // Period 3 (Afternoon 02:00 PM - 04:00 PM for Labs, 02:00 PM - 03:30 PM for Tutorials/Seminars)
+        // Period 3 (Afternoon 02:00 PM - 04:00 PM for 2-Hour Labs, 02:00 PM - 03:00 PM for 1-Hour Tutorials/Seminars)
         if (labs.length > 0 && (afternoonLabsOnly || dayIndex % 2 === 0)) {
           const labItem = labs.shift()!;
           generatedSlots.push({
@@ -341,6 +347,8 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
             facultyId: labItem.facultyId,
             facultyEmail: labItem.facultyEmail,
             room: labItem.room,
+            program: selectedTemplate.program,
+            semester: selectedTemplate.semester,
             batch: selectedTemplate.batch,
             type: 'Lab',
             colorTheme: labItem.colorTheme,
@@ -350,16 +358,18 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
           generatedSlots.push({
             id: `gen-${day.toLowerCase()}-p3-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             day,
-            time: '02:00 PM - 03:30 PM',
+            time: '02:00 PM - 03:00 PM',
             startTime: '02:00 PM',
-            endTime: '03:30 PM',
-            durationMinutes: 90,
+            endTime: '03:00 PM',
+            durationMinutes: 60,
             courseCode: item.code,
             courseTitle: item.title,
             instructor: item.instructor,
             facultyId: item.facultyId,
             facultyEmail: item.facultyEmail,
             room: item.room,
+            program: selectedTemplate.program,
+            semester: selectedTemplate.semester,
             batch: selectedTemplate.batch,
             type: item.type,
             colorTheme: item.colorTheme,
@@ -422,9 +432,9 @@ export const TimetableGeneratorModal: React.FC<TimetableGeneratorModalProps> = (
                     : 'border-slate-200 dark:border-[#444444] hover:bg-slate-50'
                 }`}
               >
-                <span className="font-black text-xs block">{tmpl.program}</span>
+                <span className="font-black text-xs block">{tmpl.program} · Sem {tmpl.semester}</span>
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  {tmpl.subjects.length} Subjects · {tmpl.batch}
+                  {tmpl.subjects.length} Subjects · {tmpl.department}
                 </span>
               </button>
             ))}

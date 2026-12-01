@@ -84,8 +84,15 @@ export const CommandDialog: React.FC<CommandDialogProps> = ({
     { label: 'Check Lecture Attendance', module: 'attendance' as ERPModuleId, icon: BookOpen },
     { label: 'Verify Exam Schedules & Dates', module: 'exams' as ERPModuleId, icon: FileSpreadsheet },
     { label: 'Check Results & Grades', module: 'results' as ERPModuleId, icon: Award },
+    ...(role === 'Director'
+      ? [
+          { label: 'Faculty Directory & Oversight', module: 'faculty' as ERPModuleId, icon: Users },
+          { label: 'Go to Student Directory', module: 'students' as ERPModuleId, icon: GraduationCap },
+        ]
+      : []),
     ...(role === 'Admin'
       ? [
+          { label: 'Faculty Directory', module: 'faculty' as ERPModuleId, icon: Users },
           { label: 'Go to Student Directory', module: 'students' as ERPModuleId, icon: GraduationCap },
           { label: 'Audit Fee Settlements & Invoices', module: 'finance' as ERPModuleId, icon: DollarSign },
           { label: 'Check Hostel Room Allocations', module: 'hostel' as ERPModuleId, icon: Building2 },

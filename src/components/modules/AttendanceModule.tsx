@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CalendarCheck2,
   Users,
@@ -8,6 +8,8 @@ import {
   BookOpen,
   Calendar as CalendarIcon,
   Plus,
+  Crown,
+  Activity,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { cn } from '../../lib/utils';
@@ -15,6 +17,8 @@ import { FacultyAttendanceRegister } from './attendance/FacultyAttendanceRegiste
 import { StudentAttendanceDashboard } from './attendance/StudentAttendanceDashboard';
 import { AttendanceAuditHistory } from './attendance/AttendanceAuditHistory';
 import { StudentMonthlyAttendanceVisualizer } from './attendance/StudentMonthlyAttendanceVisualizer';
+import { AdminAttendanceRegister } from './attendance/AdminAttendanceRegister';
+import { DirectorFacultyActivityMonitor } from './attendance/DirectorFacultyActivityMonitor';
 import { FacultyAttendanceRecord } from '../../types';
 import { AnimatedSegmentedToggle } from '../ui/AnimatedSegmentedToggle';
 import { ConfettiButton } from '../ui/ConfettiButton';
@@ -22,13 +26,32 @@ import { RightSideModal } from '../common/RightSideModal';
 
 export const AttendanceModule: React.FC = () => {
   const { role, currentUser, addFacultyAttendanceRecord } = useERP();
+  const isDirector = role === 'Director';
+  const isFacultyOrDirector = role === 'Faculty' || role === 'Director';
 
   // Active Tab:
-  // Faculty & Admin default to 'register' (the 1-click relational marking table)
-  // Student defaults to 'dashboard' (their total attendance with present & absent)
-  const [activeTab, setActiveTab] = useState<'register' | 'dashboard' | 'monthly' | 'history'>(
-    role === 'Student' ? 'dashboard' : 'register'
-  );
+  // Faculty & Director default to 'register' (can also deep-link Director to 'monitor')
+  // Student defaults to 'dashboard'
+  const [activeTab, setActiveTab] = useState<'register' | 'monitor' | 'dashboard' | 'monthly' | 'history'>(() => {
+    if (role === 'Director' && typeof window !== 'undefined') {
+      const requested = sessionStorage.getItem('omnicampus_director_attendance_tab');
+      if (requested === 'monitor') {
+        sessionStorage.removeItem('omnicampus_director_attendance_tab');
+        return 'monitor';
+      }
+    }
+    return role === 'Student' ? 'dashboard' : 'register';
+  });
+
+  useEffect(() => {
+    if (role === 'Director' && typeof window !== 'undefined') {
+      const requested = sessionStorage.getItem('omnicampus_director_attendance_tab');
+      if (requested === 'monitor') {
+        sessionStorage.removeItem('omnicampus_director_attendance_tab');
+        setActiveTab('monitor');
+      }
+    }
+  }, [role]);
 
   // Faculty Duty Check-In Modal State
   const [isFacultyDutyModalOpen, setIsFacultyDutyModalOpen] = useState(false);
@@ -88,11 +111,24 @@ export const AttendanceModule: React.FC = () => {
               <ShieldCheck className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
               <span>Admin: Read-Only Audit</span>
             </span>
-          ) : role === 'Faculty' ? (
+          ) : isFacultyOrDirector ? (
             <div className="flex flex-wrap items-center gap-2 max-w-full">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800">
-                <Award className="w-4 h-4 text-purple-600 dark:text-purple-300 shrink-0" />
-                <span>Faculty: Authorized Marker</span>
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border',
+                  isDirector
+                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800'
+                    : 'bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 border-purple-200 dark:border-purple-800'
+                )}
+              >
+                {isDirector ? (
+                  <Crown className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
+                ) : (
+                  <Award className="w-4 h-4 text-purple-600 dark:text-purple-300 shrink-0" />
+                )}
+                <span>
+                  {isDirector ? 'Director: Faculty + Oversight' : 'Faculty: Authorized Marker'}
+                </span>
               </span>
               <ConfettiButton
                 type="button"
@@ -115,57 +151,72 @@ export const AttendanceModule: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. NAVIGATION TABS (ANIMATED SEGMENTED TOGGLE) */}
-      <div className="border-b border-slate-200 dark:border-[#373e4b] pb-3 flex items-center justify-between flex-wrap gap-2 max-w-full">
-        <AnimatedSegmentedToggle
-          value={activeTab}
-          onChange={(val) => setActiveTab(val as typeof activeTab)}
-          layoutId="attendance-nav-pill"
-          size="md"
-          options={[
-            ...(role === 'Faculty' || role === 'Admin'
-              ? [
-                  {
-                    value: 'register' as const,
-                    label: 'Classroom Register',
-                    icon: <BookOpen className="w-3.5 h-3.5" />,
-                  },
-                ]
-              : [
-                  {
-                    value: 'dashboard' as const,
-                    label: 'My Attendance Summary',
-                    icon: <GraduationCap className="w-3.5 h-3.5" />,
-                  },
-                ]),
-            {
-              value: 'monthly' as const,
-              label:
-                role === 'Student'
-                  ? 'Monthly Visual Calendar'
-                  : 'Monthly Student Record Visualizer',
-              icon: <CalendarIcon className="w-3.5 h-3.5" />,
-            },
-            {
-              value: 'history' as const,
-              label:
-                role === 'Admin'
-                  ? 'Multi-Department Audit Records'
-                  : 'Campus Attendance Records',
-              icon: <CalendarCheck2 className="w-3.5 h-3.5" />,
-            },
-          ]}
-        />
-      </div>
+      {/* ADMIN VIEW: ONLY 2 READ-ONLY SECTIONS (FACULTY & STUDENT ATTENDANCE) */}
+      {role === 'Admin' ? (
+        <AdminAttendanceRegister />
+      ) : (
+        <>
+          {/* 2. NAVIGATION TABS (ANIMATED SEGMENTED TOGGLE) */}
+          <div className="border-b border-slate-200 dark:border-[#373e4b] pb-3 flex items-center justify-between flex-wrap gap-2 max-w-full">
+            <AnimatedSegmentedToggle
+              value={activeTab}
+              onChange={(val) => setActiveTab(val as typeof activeTab)}
+              layoutId="attendance-nav-pill"
+              size="md"
+              options={[
+                ...(isFacultyOrDirector
+                  ? [
+                      {
+                        value: 'register' as const,
+                        label: 'Classroom Register',
+                        icon: <BookOpen className="w-3.5 h-3.5" />,
+                      },
+                    ]
+                  : [
+                      {
+                        value: 'dashboard' as const,
+                        label: 'My Attendance Summary',
+                        icon: <GraduationCap className="w-3.5 h-3.5" />,
+                      },
+                    ]),
+                ...(isDirector
+                  ? [
+                      {
+                        value: 'monitor' as const,
+                        label: 'Faculty Attendance Monitor',
+                        icon: <Activity className="w-3.5 h-3.5" />,
+                      },
+                    ]
+                  : []),
+                {
+                  value: 'monthly' as const,
+                  label:
+                    role === 'Student'
+                      ? 'Monthly Visual Calendar'
+                      : 'Monthly Student Record Visualizer',
+                  icon: <CalendarIcon className="w-3.5 h-3.5" />,
+                },
+                {
+                  value: 'history' as const,
+                  label: 'Campus Attendance Records',
+                  icon: <CalendarCheck2 className="w-3.5 h-3.5" />,
+                },
+              ]}
+            />
+          </div>
 
-      {/* 3. ACTIVE CONTENT RENDER */}
-      {activeTab === 'register' && (role === 'Faculty' || role === 'Admin') && <FacultyAttendanceRegister />}
+          {/* 3. ACTIVE CONTENT RENDER */}
+          {activeTab === 'register' && isFacultyOrDirector && <FacultyAttendanceRegister />}
 
-      {activeTab === 'dashboard' && <StudentAttendanceDashboard />}
+          {activeTab === 'monitor' && isDirector && <DirectorFacultyActivityMonitor />}
 
-      {activeTab === 'monthly' && <StudentMonthlyAttendanceVisualizer />}
+          {activeTab === 'dashboard' && <StudentAttendanceDashboard />}
 
-      {activeTab === 'history' && <AttendanceAuditHistory />}
+          {activeTab === 'monthly' && <StudentMonthlyAttendanceVisualizer />}
+
+          {activeTab === 'history' && <AttendanceAuditHistory />}
+        </>
+      )}
 
       {/* FACULTY DUTY MODAL */}
       <RightSideModal

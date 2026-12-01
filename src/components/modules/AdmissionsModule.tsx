@@ -6,26 +6,58 @@ import {
   Trash2,
   X,
   Eye,
-  Mail,
+  QrCode,
+  MapPin,
   Phone,
-  ArrowRight,
+  Mail,
+  Send,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  Loader2,
+  KeyRound,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { AdmissionCandidate } from '../../types';
 import { RightSideModal } from '../common/RightSideModal';
+import { AdmissionQRFormPanel } from './AdmissionQRFormPanel';
+import {
+  getGoogleFormsAccessToken,
+  signInGoogleForms,
+} from '../../services/googleFormsService';
 
 export const AdmissionsModule: React.FC = () => {
-  const { admissions, addAdmission, updateAdmissionStage, deleteAdmission, role } = useERP();
+  const {
+    admissions,
+    addAdmission,
+    updateAdmissionStage,
+    deleteAdmission,
+    onboardAndEmailRegisteredStudent,
+    role,
+  } = useERP();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStage, setSelectedStage] = useState('All');
-  const [selectedCandidate, setSelectedCandidate] = useState<AdmissionCandidate | null>(null);
+  const [selectedSource, setSelectedSource] = useState<'All' | 'Google Form' | 'Manual'>('All');
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [showQrPanel, setShowQrPanel] = useState(true);
+  const [confirmEmailCandidate, setConfirmEmailCandidate] = useState<AdmissionCandidate | null>(null);
+  const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
+  const [emailBanner, setEmailBanner] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const selectedCandidate =
+    selectedCandidateId ? admissions.find((c) => c.id === selectedCandidateId) || null : null;
 
   // New applicant form state
   const [newApplicant, setNewApplicant] = useState({
     candidateName: '',
     email: '',
     phone: '',
+    address: '',
+    city: '',
     programApplied: 'B.Tech in Artificial Intelligence',
     stage: 'Applied' as AdmissionCandidate['stage'],
     entranceScore: 92,
@@ -39,13 +71,21 @@ export const AdmissionsModule: React.FC = () => {
     'Enrolled',
   ];
 
+  const googleFormCount = admissions.filter((c) => c.source === 'Google Form').length;
+
   const filteredCandidates = admissions.filter((c) => {
+    const q = searchQuery.toLowerCase();
     const matchesQuery =
-      c.candidateName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.applicationNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.programApplied.toLowerCase().includes(searchQuery.toLowerCase());
+      c.candidateName.toLowerCase().includes(q) ||
+      c.applicationNo.toLowerCase().includes(q) ||
+      c.programApplied.toLowerCase().includes(q) ||
+      (c.email || '').toLowerCase().includes(q) ||
+      (c.city || '').toLowerCase().includes(q) ||
+      (c.phone || '').toLowerCase().includes(q);
     const matchesStage = selectedStage === 'All' || c.stage === selectedStage;
-    return matchesQuery && matchesStage;
+    const candidateSource = c.source === 'Google Form' ? 'Google Form' : 'Manual';
+    const matchesSource = selectedSource === 'All' || candidateSource === selectedSource;
+    return matchesQuery && matchesStage && matchesSource;
   });
 
   const handleAddApplicant = (e: React.FormEvent) => {
@@ -59,12 +99,15 @@ export const AdmissionsModule: React.FC = () => {
         newApplicant.email.trim() ||
         `${newApplicant.candidateName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
       phone: newApplicant.phone.trim() || '+1 (555) 234-5678',
+      address: newApplicant.address.trim() || undefined,
+      city: newApplicant.city.trim() || undefined,
       programApplied: newApplicant.programApplied,
       appliedDate: new Date().toISOString().split('T')[0],
       stage: newApplicant.stage,
       entranceScore: Number(newApplicant.entranceScore) || 90,
       documentsVerified: false,
       assignedCounselor: 'Admissions Office',
+      source: 'Manual',
     });
 
     setIsAddModalOpen(false);
@@ -72,10 +115,56 @@ export const AdmissionsModule: React.FC = () => {
       candidateName: '',
       email: '',
       phone: '',
+      address: '',
+      city: '',
       programApplied: 'B.Tech in Artificial Intelligence',
       stage: 'Applied',
       entranceScore: 92,
     });
+  };
+
+  const executeSendSingleLoginMail = async (candidate: AdmissionCandidate) => {
+    setConfirmEmailCandidate(null);
+    setEmailBanner(null);
+    setSendingEmailId(candidate.id);
+    try {
+      let token = getGoogleFormsAccessToken();
+      if (!token) {
+        const authResult = await signInGoogleForms();
+        token = authResult.accessToken;
+      }
+
+      const result = await onboardAndEmailRegisteredStudent(candidate, token);
+      if (result.ok && result.emailSent) {
+        setEmailBanner({
+          type: 'success',
+          text: result.alreadyExisted
+            ? `Confirmation email sent to ${candidate.email} (existing student account linked).`
+            : `Student profile created and Registration Successful email with unique login password sent to ${candidate.email}.`,
+        });
+      } else {
+        setEmailBanner({
+          type: 'error',
+          text: result.error || `Could not send registration email to ${candidate.email}.`,
+        });
+      }
+    } catch (err) {
+      let errText = 'Google sign-in or Gmail delivery failed.';
+      if (err instanceof Error) {
+        try {
+          const parsed = JSON.parse(err.message);
+          errText = parsed?.error || err.message;
+        } catch {
+          errText = err.message;
+        }
+      }
+      setEmailBanner({
+        type: 'error',
+        text: errText,
+      });
+    } finally {
+      setSendingEmailId(null);
+    }
   };
 
   return (
@@ -88,19 +177,67 @@ export const AdmissionsModule: React.FC = () => {
             <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-100 text-slate-700">
               {admissions.length} {admissions.length === 1 ? 'Applicant' : 'Applicants'}
             </span>
+            {googleFormCount > 0 && (
+              <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                {googleFormCount} via Google Form
+              </span>
+            )}
           </div>
         </div>
 
         {role === 'Admin' && (
-          <button
-            onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors self-start lg:self-auto"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Application</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+            <button
+              type="button"
+              onClick={() => setShowQrPanel((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border ${
+                showQrPanel
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <QrCode className="w-4 h-4" />
+              <span>{showQrPanel ? 'Hide QR Form' : 'Registration QR'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Application</span>
+            </button>
+          </div>
         )}
       </div>
+
+      {/* Admin-only Google Registration Form & Scannable QR Code Panel */}
+      {role === 'Admin' && showQrPanel && <AdmissionQRFormPanel />}
+
+      {emailBanner && (
+        <div
+          className={`flex items-start gap-2 p-3 rounded-xl border text-xs ${
+            emailBanner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          {emailBanner.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+          )}
+          <span className="flex-1">{emailBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setEmailBanner(null)}
+            className="opacity-70 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Filter / Search Bar */}
       <div className="bg-white rounded-xl p-3 border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:flex-wrap items-stretch lg:items-center gap-2.5">
@@ -108,7 +245,7 @@ export const AdmissionsModule: React.FC = () => {
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by candidate name, application ID, or program..."
+            placeholder="Search by candidate name, email, city, phone, ID, or course..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
@@ -117,10 +254,23 @@ export const AdmissionsModule: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <select
+            value={selectedSource}
+            onChange={(e) =>
+              setSelectedSource(e.target.value as 'All' | 'Google Form' | 'Manual')
+            }
+            aria-label="Filter by source"
+            className="w-full sm:w-40 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-700"
+          >
+            <option value="All">All Sources</option>
+            <option value="Google Form">Google Form</option>
+            <option value="Manual">Manual Entry</option>
+          </select>
+
+          <select
             value={selectedStage}
             onChange={(e) => setSelectedStage(e.target.value)}
             aria-label="Filter by stage"
-            className="w-full sm:w-48 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-700"
+            className="w-full sm:w-44 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-700"
           >
             <option value="All">All Stages</option>
             {stages.map((s) => (
@@ -140,9 +290,10 @@ export const AdmissionsModule: React.FC = () => {
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase text-[10px] tracking-wider">
                 <tr>
                   <th className="px-4 py-3">App ID</th>
-                  <th className="px-4 py-3">Applicant Name</th>
-                  <th className="px-4 py-3">Program Applied</th>
-                  <th className="px-4 py-3">Entrance Score</th>
+                  <th className="px-4 py-3">Applicant</th>
+                  <th className="px-4 py-3">Contact & City</th>
+                  <th className="px-4 py-3">Course Preferred</th>
+                  <th className="px-4 py-3">Profile & Login Mail</th>
                   <th className="px-4 py-3">Stage</th>
                   <th className="px-4 py-3">Applied Date</th>
                   {role === 'Admin' && <th className="px-4 py-3 text-right">Actions</th>}
@@ -151,15 +302,59 @@ export const AdmissionsModule: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {filteredCandidates.map((cand) => (
                   <tr key={cand.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="px-4 py-3 font-mono text-[11px] font-semibold text-indigo-600">
-                      {cand.applicationNo}
+                    <td className="px-4 py-3">
+                      <span className="font-mono text-[11px] font-semibold text-indigo-600 block">
+                        {cand.applicationNo}
+                      </span>
+                      {cand.enrollmentNo && (
+                        <span className="font-mono text-[10px] text-slate-500 block mt-0.5">
+                          {cand.enrollmentNo}
+                        </span>
+                      )}
+                      {cand.source === 'Google Form' && (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          Google Form
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900">{cand.candidateName}</p>
                       <p className="text-[10px] text-slate-400">{cand.email}</p>
                     </td>
-                    <td className="px-4 py-3 text-slate-700 font-medium">{cand.programApplied}</td>
-                    <td className="px-4 py-3 font-bold text-slate-900">{cand.entranceScore}%</td>
+                    <td className="px-4 py-3">
+                      <p className="text-[11px] font-medium text-slate-700">
+                        {cand.phone || '—'}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        {cand.city || '—'}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 text-slate-700 font-medium">
+                      {cand.programApplied}
+                    </td>
+                    <td className="px-4 py-3">
+                      {cand.registrationEmailStatus === 'Sent' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Login Mail Sent</span>
+                        </span>
+                      ) : cand.registrationEmailStatus === 'Failed' ? (
+                        <span
+                          title={cand.registrationEmailError || 'Email delivery failed'}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200"
+                        >
+                          <AlertCircle className="w-3 h-3" />
+                          <span>Mail Failed</span>
+                        </span>
+                      ) : cand.source === 'Google Form' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                          <Clock className="w-3 h-3" />
+                          <span>Pending Mail</span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">Manual Entry</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       {role === 'Admin' ? (
                         <select
@@ -188,16 +383,38 @@ export const AdmissionsModule: React.FC = () => {
                     {role === 'Admin' && (
                       <td className="px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-1">
+                          {cand.email &&
+                            cand.email.includes('@') &&
+                            cand.email.trim().toLowerCase() !== 'not-provided@email.com' &&
+                            cand.registrationEmailStatus !== 'Sent' && (
+                              <button
+                                type="button"
+                                disabled={sendingEmailId === cand.id}
+                                onClick={() => setConfirmEmailCandidate(cand)}
+                                className="p-1 rounded text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 cursor-pointer"
+                                title={
+                                  cand.registrationEmailStatus === 'Failed'
+                                    ? 'Retry Sending Student Login Email'
+                                    : 'Create Student Profile & Send Login Email'
+                                }
+                              >
+                                {sendingEmailId === cand.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Send className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
                           <button
-                            onClick={() => setSelectedCandidate(cand)}
-                            className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                            onClick={() => setSelectedCandidateId(cand.id)}
+                            className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                             title="View Details"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => deleteAdmission(cand.id)}
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="Delete Applicant"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -219,9 +436,9 @@ export const AdmissionsModule: React.FC = () => {
           </div>
           <h3 className="text-sm font-bold text-slate-800">No Admission Records Found</h3>
           <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1 mb-4">
-            {searchQuery || selectedStage !== 'All'
+            {searchQuery || selectedStage !== 'All' || selectedSource !== 'All'
               ? 'No applicants match your active search criteria.'
-              : 'There are currently no admission applications in the pipeline.'}
+              : 'No admission applications yet. Students who submit the QR Google Form will appear here.'}
           </p>
           {role === 'Admin' && (
             <button
@@ -241,128 +458,173 @@ export const AdmissionsModule: React.FC = () => {
         onClose={() => setIsAddModalOpen(false)}
         maxWidthClass="max-w-lg"
       >
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900">New Admission Application</h3>
-              <button
-                onClick={() => setIsAddModalOpen(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+          <h3 className="text-sm font-bold text-slate-900">New Admission Application</h3>
+          <button
+            onClick={() => setIsAddModalOpen(false)}
+            className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleAddApplicant} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Applicant Full Name *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. David Miller"
+                value={newApplicant.candidateName}
+                onChange={(e) =>
+                  setNewApplicant({ ...newApplicant, candidateName: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
             </div>
 
-            <form onSubmit={handleAddApplicant} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Applicant Full Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. David Miller"
-                    value={newApplicant.candidateName}
-                    onChange={(e) =>
-                      setNewApplicant({ ...newApplicant, candidateName: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                  />
-                </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                placeholder="applicant@email.com"
+                value={newApplicant.email}
+                onChange={(e) =>
+                  setNewApplicant({ ...newApplicant, email: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
+            </div>
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    placeholder="applicant@email.com"
-                    value={newApplicant.email}
-                    onChange={(e) =>
-                      setNewApplicant({ ...newApplicant, email: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                  />
-                </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Phone Number
+              </label>
+              <input
+                type="tel"
+                placeholder="+91 98765 43210"
+                value={newApplicant.phone}
+                onChange={(e) =>
+                  setNewApplicant({ ...newApplicant, phone: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
+            </div>
 
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Program Applied
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. B.Tech in Artificial Intelligence"
-                    value={newApplicant.programApplied}
-                    onChange={(e) =>
-                      setNewApplicant({ ...newApplicant, programApplied: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                  />
-                </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                City
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Bengaluru"
+                value={newApplicant.city}
+                onChange={(e) =>
+                  setNewApplicant({ ...newApplicant, city: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
+            </div>
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Entrance / Test Score (%)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={newApplicant.entranceScore}
-                    onChange={(e) =>
-                      setNewApplicant({
-                        ...newApplicant,
-                        entranceScore: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                  />
-                </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Address
+              </label>
+              <input
+                type="text"
+                placeholder="Full residential address"
+                value={newApplicant.address}
+                onChange={(e) =>
+                  setNewApplicant({ ...newApplicant, address: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
+            </div>
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Pipeline Stage
-                  </label>
-                  <select
-                    value={newApplicant.stage}
-                    onChange={(e) =>
-                      setNewApplicant({
-                        ...newApplicant,
-                        stage: e.target.value as AdmissionCandidate['stage'],
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                  >
-                    {stages.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Course Preferred
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. B.Tech in Artificial Intelligence"
+                value={newApplicant.programApplied}
+                onChange={(e) =>
+                  setNewApplicant({ ...newApplicant, programApplied: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsAddModalOpen(false)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
-                >
-                  Save Application
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Entrance / Test Score (%)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                value={newApplicant.entranceScore}
+                onChange={(e) =>
+                  setNewApplicant({
+                    ...newApplicant,
+                    entranceScore: Number(e.target.value),
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Pipeline Stage
+              </label>
+              <select
+                value={newApplicant.stage}
+                onChange={(e) =>
+                  setNewApplicant({
+                    ...newApplicant,
+                    stage: e.target.value as AdmissionCandidate['stage'],
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-indigo-500 text-slate-800"
+              >
+                {stages.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(false)}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            >
+              Save Application
+            </button>
+          </div>
+        </form>
       </RightSideModal>
 
       {/* Candidate Details Modal */}
       <RightSideModal
         isOpen={Boolean(selectedCandidate)}
-        onClose={() => setSelectedCandidate(null)}
+        onClose={() => setSelectedCandidateId(null)}
         maxWidthClass="max-w-md"
       >
         {selectedCandidate && (
@@ -370,7 +632,7 @@ export const AdmissionsModule: React.FC = () => {
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="text-sm font-bold text-slate-900">Application File</h3>
               <button
-                onClick={() => setSelectedCandidate(null)}
+                onClick={() => setSelectedCandidateId(null)}
                 className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
@@ -379,47 +641,141 @@ export const AdmissionsModule: React.FC = () => {
 
             <div className="space-y-3 text-xs">
               <div>
-                <span className="font-mono text-indigo-600 font-bold text-xs">
-                  {selectedCandidate.applicationNo}
-                </span>
-                <h4 className="font-bold text-slate-900 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-indigo-600 font-bold text-xs">
+                    {selectedCandidate.applicationNo}
+                  </span>
+                  {selectedCandidate.enrollmentNo && (
+                    <span className="font-mono px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">
+                      {selectedCandidate.enrollmentNo}
+                    </span>
+                  )}
+                  {selectedCandidate.source === 'Google Form' && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Google Form Submission
+                    </span>
+                  )}
+                </div>
+                <h4 className="font-bold text-slate-900 text-sm mt-1">
                   {selectedCandidate.candidateName}
                 </h4>
                 <p className="text-slate-500">{selectedCandidate.programApplied}</p>
               </div>
 
-              <div className="bg-slate-50 rounded-lg p-3 space-y-1.5 border border-slate-100">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Email:</span>
-                  <span className="font-semibold text-slate-800">{selectedCandidate.email}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Phone:</span>
-                  <span className="font-semibold text-slate-800">{selectedCandidate.phone}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Entrance Score:</span>
-                  <span className="font-bold text-slate-800">
-                    {selectedCandidate.entranceScore}%
+              <div className="bg-slate-50 rounded-lg p-3 space-y-2 border border-slate-100">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500 inline-flex items-center gap-1 shrink-0">
+                    <Mail className="w-3 h-3" /> Email:
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right break-all">
+                    {selectedCandidate.email}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500 inline-flex items-center gap-1 shrink-0">
+                    <Phone className="w-3 h-3" /> Phone:
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {selectedCandidate.phone || 'Not provided'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500 inline-flex items-center gap-1 shrink-0">
+                    <MapPin className="w-3 h-3" /> City:
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {selectedCandidate.city || 'Not provided'}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1 pt-1 border-t border-slate-200/70">
+                  <span className="text-slate-500">Address:</span>
+                  <span className="font-semibold text-slate-800 whitespace-pre-wrap">
+                    {selectedCandidate.address || 'Not provided'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 pt-1 border-t border-slate-200/70">
+                  <span className="text-slate-500">Course Preferred:</span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {selectedCandidate.programApplied}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500">Current Stage:</span>
                   <span className="font-semibold text-indigo-600">{selectedCandidate.stage}</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-slate-500">Submission Date:</span>
                   <span className="font-semibold text-slate-800">
                     {selectedCandidate.appliedDate}
                   </span>
                 </div>
+                <div className="flex justify-between gap-3 pt-1 border-t border-slate-200/70">
+                  <span className="text-slate-500 inline-flex items-center gap-1 shrink-0">
+                    <KeyRound className="w-3 h-3" /> Student Login Mail:
+                  </span>
+                  <span
+                    className={`font-semibold text-right ${
+                      selectedCandidate.registrationEmailStatus === 'Sent'
+                        ? 'text-emerald-600'
+                        : selectedCandidate.registrationEmailStatus === 'Failed'
+                        ? 'text-rose-600'
+                        : 'text-amber-600'
+                    }`}
+                  >
+                    {selectedCandidate.registrationEmailStatus === 'Sent'
+                      ? 'Sent (Profile Created)'
+                      : selectedCandidate.registrationEmailStatus === 'Failed'
+                      ? 'Failed'
+                      : 'Pending'}
+                  </span>
+                </div>
+                {selectedCandidate.registrationEmailSentAt && (
+                  <div className="flex justify-between gap-3">
+                    <span className="text-slate-500">Email Sent At:</span>
+                    <span className="font-medium text-slate-700 text-right">
+                      {new Date(selectedCandidate.registrationEmailSentAt).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+                {selectedCandidate.registrationEmailStatus === 'Failed' &&
+                  selectedCandidate.registrationEmailError && (
+                    <p className="text-[11px] text-rose-600 bg-rose-50 p-2 rounded border border-rose-200">
+                      {selectedCandidate.registrationEmailError}
+                    </p>
+                  )}
               </div>
             </div>
 
-            <div className="flex justify-end pt-2">
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
+              {role === 'Admin' &&
+              selectedCandidate.email &&
+              selectedCandidate.email.includes('@') &&
+              selectedCandidate.email.trim().toLowerCase() !== 'not-provided@email.com' &&
+              selectedCandidate.registrationEmailStatus !== 'Sent' ? (
+                <button
+                  type="button"
+                  disabled={sendingEmailId === selectedCandidate.id}
+                  onClick={() => setConfirmEmailCandidate(selectedCandidate)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {sendingEmailId === selectedCandidate.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {selectedCandidate.registrationEmailStatus === 'Failed'
+                      ? 'Retry Login Mail'
+                      : 'Create Profile & Send Mail'}
+                  </span>
+                </button>
+              ) : (
+                <div />
+              )}
+
               <button
-                onClick={() => setSelectedCandidate(null)}
-                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                onClick={() => setSelectedCandidateId(null)}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Close
               </button>
@@ -427,6 +783,77 @@ export const AdmissionsModule: React.FC = () => {
           </>
         )}
       </RightSideModal>
+
+      {/* Explicit Confirmation Modal before sending Gmail Registration Successful Mail */}
+      {confirmEmailCandidate && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+                  <Mail className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    Create Student Profile & Send Login Mail?
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-1">
+                    This will generate a unique login password authorized for this student&apos;s
+                    registered email only, create their Student Profile, and send the Registration
+                    Successful email via Gmail.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmEmailCandidate(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 rounded-lg p-3 border border-slate-200 text-xs space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Student Name:</span>
+                <span className="font-semibold text-slate-900 text-right">
+                  {confirmEmailCandidate.candidateName}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Registered Email:</span>
+                <span className="font-semibold text-indigo-700 text-right break-all">
+                  {confirmEmailCandidate.email}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Course Preferred:</span>
+                <span className="font-medium text-slate-800 text-right">
+                  {confirmEmailCandidate.programApplied}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmEmailCandidate(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeSendSingleLoginMail(confirmEmailCandidate)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Confirm & Send via Gmail</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

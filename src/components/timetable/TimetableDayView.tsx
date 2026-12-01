@@ -21,6 +21,7 @@ import {
   parseTimeToMinutes,
   LUNCH_BREAK_START_MIN,
   LUNCH_BREAK_LABEL,
+  formatSlotCourseSemester,
 } from './TimetableTypes';
 
 interface TimetableDayViewProps {
@@ -55,8 +56,7 @@ export const TimetableDayView: React.FC<TimetableDayViewProps> = ({
       if (categoryFilter && slot.type !== categoryFilter) return false;
       if (
         batchFilter !== 'ALL' &&
-        slot.batch &&
-        slot.batch !== 'All Batches' &&
+        formatSlotCourseSemester(slot) !== batchFilter &&
         slot.batch !== batchFilter
       ) {
         return false;
@@ -188,19 +188,19 @@ export const TimetableDayView: React.FC<TimetableDayViewProps> = ({
 
                 {/* Title */}
                 <h4
-                  className="text-base sm:text-lg font-black tracking-tight leading-snug my-1.5"
+                  className="text-lg sm:text-xl font-black tracking-tight leading-snug my-1.5"
                   style={{ color: pal.darkMatchingColor }}
                 >
                   {slot.courseTitle}
                 </h4>
 
-                {/* Class - Prominently Displayed as Big Text WITHOUT Block Layout */}
+                {/* Course & Semester - Prominently Displayed */}
                 <div
-                  className="text-base sm:text-lg font-black tracking-tight flex items-center gap-2 mb-2.5"
+                  className="text-base sm:text-[17px] font-black tracking-tight flex items-center gap-2 mb-2.5"
                   style={{ color: pal.darkMatchingColor }}
                 >
                   <GraduationCap className="w-5 h-5 shrink-0" style={{ color: pal.darkMatchingColor }} />
-                  <span>Class: {slot.batch || 'CS-A'}</span>
+                  <span>{formatSlotCourseSemester(slot)}</span>
                 </div>
 
                 {/* Metadata lines */}
@@ -277,7 +277,7 @@ export const TimetableDayView: React.FC<TimetableDayViewProps> = ({
               {canEdit && (
                 <button
                   type="button"
-                  onClick={() => onAddAtSlot(selectedDay, '09:15 AM - 10:45 AM')}
+                  onClick={() => onAddAtSlot(selectedDay, '09:15 AM - 10:15 AM')}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-bold transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />

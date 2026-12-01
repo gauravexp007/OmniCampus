@@ -49,29 +49,29 @@ export interface NavItem {
 }
 
 export const navItems: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard Overview', icon: LayoutDashboard, category: 'main', roles: ['Admin', 'Faculty', 'Student'] },
+  { id: 'dashboard', label: 'Dashboard Overview', icon: LayoutDashboard, category: 'main', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
   
-  { id: 'students', label: 'Students', icon: GraduationCap, category: 'frontdesk', roles: ['Admin', 'Faculty'] },
+  { id: 'students', label: 'Students', icon: GraduationCap, category: 'frontdesk', roles: ['Admin', 'Director', 'Faculty'] },
   { id: 'admissions', label: 'Admissions Desk', icon: UserCheck, category: 'frontdesk', roles: ['Admin'] },
-  { id: 'faculty', label: 'Faculty Directory', icon: Users, category: 'frontdesk', roles: ['Admin'] },
+  { id: 'faculty', label: 'Faculty Directory', icon: Users, category: 'frontdesk', roles: ['Admin', 'Director'] },
   
-  { id: 'academics', label: 'Academics & Syllabus', icon: BookOpen, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'timetable', label: 'Class Timetable', icon: CalendarDays, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'attendance', label: 'Attendance Register', icon: CalendarCheck2, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'exams', label: 'Examinations', icon: FileSpreadsheet, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'results', label: 'Results & Grades', icon: Award, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'notices', label: 'Notices & Circulars', icon: Bell, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'performance', label: 'Performance Analytics', icon: TrendingUp, category: 'academic', roles: ['Admin', 'Faculty', 'Student'] },
+  { id: 'academics', label: 'Academics & Syllabus', icon: BookOpen, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'timetable', label: 'Class Timetable', icon: CalendarDays, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'attendance', label: 'Attendance Register', icon: CalendarCheck2, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'exams', label: 'Examinations', icon: FileSpreadsheet, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'results', label: 'Results & Grades', icon: Award, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'notices', label: 'Notices & Circulars', icon: Bell, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'performance', label: 'Performance Analytics', icon: TrendingUp, category: 'academic', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
 
   { id: 'finance', label: 'Finance & Invoicing', icon: DollarSign, category: 'services', roles: ['Admin'] },
-  { id: 'library', label: 'Library Catalog', icon: Library, category: 'services', roles: ['Admin', 'Faculty'] },
+  { id: 'library', label: 'Library Catalog', icon: Library, category: 'services', roles: ['Admin', 'Director', 'Faculty'] },
   { id: 'hostel', label: 'Hostel & Rooms', icon: Building2, category: 'services', roles: ['Admin'] },
   
   { id: 'hr', label: 'HR & Staffing', icon: Briefcase, category: 'management', roles: ['Admin'] },
-  { id: 'documents', label: 'Document Vault', icon: FileCheck2, category: 'management', roles: ['Admin', 'Faculty', 'Student'] },
-  { id: 'userfiles', label: 'Cloud Storage', icon: HardDrive, category: 'management', roles: ['Admin', 'Faculty', 'Student'] },
+  { id: 'documents', label: 'Document Vault', icon: FileCheck2, category: 'management', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
+  { id: 'userfiles', label: 'Cloud Storage', icon: HardDrive, category: 'management', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
   { id: 'reports', label: 'Analytics Reports', icon: BarChart3, category: 'management', roles: ['Admin'] },
-  { id: 'settings', label: 'System Settings', icon: Settings, category: 'management', roles: ['Admin', 'Faculty', 'Student'] },
+  { id: 'settings', label: 'System Settings', icon: Settings, category: 'management', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
 ];
 
 export const StarlineBurstIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (

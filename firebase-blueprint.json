@@ -8,13 +8,50 @@
         "uid": { "type": "string" },
         "email": { "type": "string" },
         "name": { "type": "string" },
-        "role": { "type": "string", "enum": ["Admin", "Faculty", "Student"] },
+        "role": { "type": "string", "enum": ["Admin", "Director", "Faculty", "Student"] },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedRole": { "type": "string", "enum": ["Student", "Faculty", "Director"] },
+        "rejectedReason": { "type": "string" },
+        "approvedBy": { "type": "string" },
+        "approvedAt": { "type": "string" },
         "department": { "type": "string" },
+        "program": { "type": "string" },
+        "idNumber": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
         "avatar": { "type": "string" },
+        "mustChangePassword": { "type": "boolean" },
+        "registrationSource": { "type": "string" },
+        "admissionId": { "type": "string" },
+        "passwordChangedAt": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
       "required": ["uid", "email", "name", "role"]
+    },
+    "RoleApprovalRequest": {
+      "title": "RoleApprovalRequest",
+      "description": "Admin approval request created when a user signs up for a new account",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "requestedRole": { "type": "string", "enum": ["Student", "Faculty", "Director"] },
+        "department": { "type": "string" },
+        "designation": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "authProvider": { "type": "string", "enum": ["password", "google"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "reviewedAt": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "rejectedReason": { "type": "string" }
+      },
+      "required": ["id", "uid", "name", "email", "requestedRole", "status", "createdAt"]
     },
     "UserUploadedFile": {
       "title": "UserUploadedFile",
@@ -30,7 +67,7 @@
         "uploadedByUid": { "type": "string" },
         "uploaderName": { "type": "string" },
         "uploaderEmail": { "type": "string" },
-        "uploaderRole": { "type": "string", "enum": ["Admin", "Faculty", "Student"] },
+        "uploaderRole": { "type": "string", "enum": ["Admin", "Director", "Faculty", "Student"] },
         "uploadedAt": { "type": "string" },
         "category": { "type": "string" }
       },
@@ -52,6 +89,10 @@
         "attendancePct": { "type": "number" },
         "feeStatus": { "type": "string" },
         "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "registrationSource": { "type": "string" },
+        "admissionId": { "type": "string" },
         "avatar": { "type": "string" },
         "createdByUid": { "type": "string" },
         "createdAt": { "type": "string" }
@@ -197,22 +238,55 @@
     },
     "AdmissionCandidate": {
       "title": "AdmissionCandidate",
-      "description": "Admissions candidate application record",
+      "description": "Admissions candidate application record including Google Form student registrations",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "applicationNo": { "type": "string" },
         "name": { "type": "string" },
+        "candidateName": { "type": "string" },
         "email": { "type": "string" },
         "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
         "appliedProgram": { "type": "string" },
+        "programApplied": { "type": "string" },
         "department": { "type": "string" },
         "stage": { "type": "string" },
         "entranceScore": { "type": "number" },
         "appliedDate": { "type": "string" },
+        "assignedCounselor": { "type": "string" },
+        "source": { "type": "string", "enum": ["Manual", "Google Form"] },
+        "googleFormResponseId": { "type": "string" },
+        "enrollmentNo": { "type": "string" },
+        "studentUid": { "type": "string" },
+        "studentAccountProvisioned": { "type": "boolean" },
+        "registrationEmailStatus": { "type": "string", "enum": ["Pending", "Sent", "Failed"] },
+        "registrationEmailSentAt": { "type": "string" },
+        "registrationEmailError": { "type": "string" },
         "createdByUid": { "type": "string" }
       },
-      "required": ["id", "name", "appliedProgram", "stage"]
+      "required": ["id", "stage"]
+    },
+    "AdmissionFormConfig": {
+      "title": "AdmissionFormConfig",
+      "description": "Linked Google Registration Form metadata and field mapping used to render the Admin QR code and sync responses into Admissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "formId": { "type": "string" },
+        "title": { "type": "string" },
+        "responderUri": { "type": "string" },
+        "editUri": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "createdByEmail": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "lastSyncedAt": { "type": "string" },
+        "totalSyncedResponses": { "type": "number" },
+        "fieldQuestionIds": { "type": "object" }
+      },
+      "required": ["id", "formId", "title", "responderUri", "editUri", "createdAt", "updatedAt"]
     },
     "DocumentRecord": {
       "title": "DocumentRecord",
@@ -235,7 +309,7 @@
         "targetRecipientUid": { "type": "string" },
         "targetRecipientId": { "type": "string" },
         "targetRecipientEmail": { "type": "string" },
-        "issuedByRole": { "type": "string", "enum": ["Admin", "Faculty", "Student"] },
+        "issuedByRole": { "type": "string", "enum": ["Admin", "Director", "Faculty", "Student"] },
         "issuedByName": { "type": "string" },
         "subjectCode": { "type": "string" },
         "subjectName": { "type": "string" },
@@ -249,7 +323,7 @@
         "fileDataUrl": { "type": "string" },
         "fileName": { "type": "string" },
         "uploadedByUid": { "type": "string" },
-        "uploadedByRole": { "type": "string", "enum": ["Admin", "Faculty", "Student"] },
+        "uploadedByRole": { "type": "string", "enum": ["Admin", "Director", "Faculty", "Student"] },
         "facultyId": { "type": "string" },
         "facultyName": { "type": "string" },
         "createdByUid": { "type": "string" }
@@ -372,6 +446,8 @@
         "date": { "type": "string" },
         "timeSlot": { "type": "string" },
         "topicName": { "type": "string" },
+        "unit": { "type": "string" },
+        "program": { "type": "string" },
         "courseCode": { "type": "string" },
         "courseTitle": { "type": "string" },
         "semester": { "type": "number" },
@@ -406,6 +482,10 @@
     "/users/{userId}": {
       "schema": "UserProfile",
       "description": "Profiles for registered application users"
+    },
+    "/role_requests/{requestId}": {
+      "schema": "RoleApprovalRequest",
+      "description": "Pending and reviewed Director/Faculty signup access requests for Admin approval"
     },
     "/user_files/{fileId}": {
       "schema": "UserUploadedFile",
@@ -446,6 +526,10 @@
     "/admissions/{candidateId}": {
       "schema": "AdmissionCandidate",
       "description": "Admissions candidate applications"
+    },
+    "/admission_forms/{formConfigId}": {
+      "schema": "AdmissionFormConfig",
+      "description": "Admin-managed Google Registration Form metadata and QR code target URL"
     },
     "/documents/{documentId}": {
       "schema": "DocumentRecord",

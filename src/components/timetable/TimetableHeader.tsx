@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Sparkles,
   Plus,
@@ -7,8 +7,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Filter,
-  UserCheck,
   ClipboardList,
+  Trash2,
+  ChevronDown,
+  Crown,
+  Users,
+  User,
 } from 'lucide-react';
 import { TimetableCategory, TIMETABLE_CATEGORIES, PASTEL_PALETTES } from './TimetableTypes';
 import { FacultyMember } from '../../types';
@@ -32,12 +36,17 @@ interface TimetableHeaderProps {
   onChangeViewMode: (mode: 'grid' | 'day' | 'agenda') => void;
   isAdmin: boolean;
   isFaculty: boolean;
+  isDirector?: boolean;
+  directorViewScope?: 'mine' | 'faculty';
+  onChangeDirectorViewScope?: (scope: 'mine' | 'faculty') => void;
   facultyId?: string;
   facultyName?: string;
   totalSlots: number;
   onOpenLecturePlan?: () => void;
   lecturePlanCount?: number;
   missedLectureCount?: number;
+  facultySlotCounts?: Record<string, number>;
+  onClearFacultyTimetable?: (faculty: FacultyMember) => void;
 }
 
 export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
@@ -58,13 +67,49 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
   onChangeViewMode,
   isAdmin,
   isFaculty,
+  isDirector = false,
+  directorViewScope = 'mine',
+  onChangeDirectorViewScope,
   facultyId,
   facultyName,
   totalSlots,
   onOpenLecturePlan,
   lecturePlanCount = 0,
   missedLectureCount = 0,
+  facultySlotCounts = {},
+  onClearFacultyTimetable,
 }) => {
+  const [isClearMenuOpen, setIsClearMenuOpen] = useState(false);
+  const clearMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (clearMenuRef.current && !clearMenuRef.current.contains(e.target as Node)) {
+        setIsClearMenuOpen(false);
+      }
+    };
+    if (isClearMenuOpen) {
+      document.addEventListener('mousedown', handleOutside);
+    }
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isClearMenuOpen]);
+
+  const selectedFacultyObj =
+    selectedFacultyFilter !== 'ALL'
+      ? facultyList.find(
+          (f) =>
+            f.employeeId === selectedFacultyFilter ||
+            f.id === selectedFacultyFilter ||
+            f.name === selectedFacultyFilter
+        ) || null
+      : null;
+
+  const selectedFacultyCount = selectedFacultyObj
+    ? facultySlotCounts[selectedFacultyObj.employeeId] ??
+      facultySlotCounts[selectedFacultyObj.id] ??
+      0
+    : 0;
+
   return (
     <div className="space-y-4">
       {/* Top Banner & Title Row */}
@@ -77,15 +122,29 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white tracking-tight uppercase">
-                {isFaculty ? 'My Teaching Timetable' : 'Weekly Timetable Schedule'}
+                {isDirector
+                  ? directorViewScope === 'mine'
+                    ? 'My Teaching Timetable'
+                    : selectedFacultyObj
+                    ? `${selectedFacultyObj.name}'s Timetable`
+                    : 'Faculty Timetables Oversight'
+                  : isFaculty
+                  ? 'My Teaching Timetable'
+                  : 'Weekly Timetable Schedule'}
               </h1>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#3d3d3d] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#525252]">
                 {totalSlots} {totalSlots === 1 ? 'Period' : 'Periods'}
               </span>
+              {isDirector && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                  <Crown className="w-3 h-3" />
+                  <span>Director</span>
+                </span>
+              )}
             </div>
-            {isFaculty && facultyId && (
+            {(isFaculty || (isDirector && directorViewScope === 'mine')) && facultyId && (
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Faculty ID: {facultyId}
+                {isDirector ? 'Director ID' : 'Faculty ID'}: {facultyId}
               </p>
             )}
           </div>
@@ -93,6 +152,36 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
 
         {/* Action Buttons Toolbar */}
         <div className="flex items-center gap-2 flex-wrap max-w-full">
+          {/* Director View Scope Toggle: My Timetable vs Inspect Any Faculty Timetable */}
+          {isDirector && onChangeDirectorViewScope && (
+            <div className="flex items-center bg-slate-100 dark:bg-[#383838] p-1 rounded-xl border border-slate-200 dark:border-[#525252]">
+              <button
+                type="button"
+                onClick={() => onChangeDirectorViewScope('mine')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-extrabold rounded-lg transition-colors cursor-pointer ${
+                  directorViewScope === 'mine'
+                    ? 'bg-brand text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>My Timetable</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeDirectorViewScope('faculty')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-extrabold rounded-lg transition-colors cursor-pointer ${
+                  directorViewScope === 'faculty'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Faculty Timetables</span>
+              </button>
+            </div>
+          )}
+
           {/* Conflict Badge (Admin Only) */}
           {isAdmin && (
             conflictCount > 0 ? (
@@ -112,25 +201,118 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
             )
           )}
 
-          {/* Admin Faculty Filter Selector (Admin can search & view schedule per faculty) */}
-          {isAdmin && (
-            <div className="w-full sm:w-64 max-w-full">
-              <FacultySearchSelector
-                facultyList={facultyList}
-                selectedFacultyId={selectedFacultyFilter}
-                onSelectFaculty={(fac) => {
-                  onSelectFacultyFilter(fac ? fac.employeeId : 'ALL');
-                }}
-                showAllOption={true}
-                allOptionLabel="All Faculty Timetables"
-                onSelectAll={() => onSelectFacultyFilter('ALL')}
-                placeholder="Filter by Faculty..."
-                size="sm"
-              />
+          {/* Admin OR Director (Faculty Oversight mode) Faculty Filter Selector */}
+          {(isAdmin || (isDirector && directorViewScope === 'faculty')) && (
+            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto max-w-full">
+              <div className="w-full sm:w-auto sm:min-w-[220px] max-w-full">
+                <FacultySearchSelector
+                  facultyList={facultyList}
+                  selectedFacultyId={selectedFacultyFilter}
+                  onSelectFaculty={(fac) => {
+                    onSelectFacultyFilter(fac ? fac.employeeId : 'ALL');
+                    setIsClearMenuOpen(false);
+                  }}
+                  showAllOption={true}
+                  allOptionLabel="All Faculty Timetables"
+                  onSelectAll={() => {
+                    onSelectFacultyFilter('ALL');
+                    setIsClearMenuOpen(false);
+                  }}
+                  placeholder="Inspect Faculty Timetable..."
+                  size="sm"
+                />
+              </div>
+
+              {isAdmin && onClearFacultyTimetable && facultyList.length > 0 && (
+                selectedFacultyObj ? (
+                  <button
+                    type="button"
+                    disabled={selectedFacultyCount === 0}
+                    onClick={() => onClearFacultyTimetable(selectedFacultyObj)}
+                    title={
+                      selectedFacultyCount > 0
+                        ? `Clear all ${selectedFacultyCount} scheduled period${selectedFacultyCount === 1 ? '' : 's'} for ${selectedFacultyObj.name}`
+                        : `${selectedFacultyObj.name} has no scheduled periods`
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 hover:bg-rose-600 hover:text-white hover:border-rose-600 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-rose-50 disabled:hover:text-rose-700 text-xs font-extrabold transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Clear Timetable ({selectedFacultyCount})</span>
+                  </button>
+                ) : (
+                  <div ref={clearMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setIsClearMenuOpen((prev) => !prev)}
+                      title="Clear the entire timetable of any particular faculty in one click"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 hover:bg-rose-600 hover:text-white hover:border-rose-600 text-xs font-extrabold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Clear Faculty Timetable</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                          isClearMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {isClearMenuOpen && (
+                      <div className="absolute right-0 sm:left-0 mt-1.5 w-72 max-h-72 overflow-y-auto rounded-2xl bg-white dark:bg-[#232832] border border-slate-200 dark:border-[#4b5262] shadow-xl z-50 p-1.5 space-y-1">
+                        <div className="px-2.5 py-1.5 border-b border-slate-100 dark:border-[#373e4b]">
+                          <p className="text-[11px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                            One-Click Clear Faculty Schedule
+                          </p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Click a faculty member to clear all their assigned periods
+                          </p>
+                        </div>
+
+                        {facultyList.map((fac) => {
+                          const count =
+                            facultySlotCounts[fac.employeeId] ??
+                            facultySlotCounts[fac.id] ??
+                            0;
+                          return (
+                            <button
+                              key={fac.id || fac.employeeId}
+                              type="button"
+                              disabled={count === 0}
+                              onClick={() => {
+                                onClearFacultyTimetable(fac);
+                                setIsClearMenuOpen(false);
+                              }}
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer group"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold text-slate-900 dark:text-white group-hover:text-rose-700 dark:group-hover:text-rose-300 truncate">
+                                  {fac.name}
+                                </p>
+                                <p className="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 truncate">
+                                  {fac.employeeId} · {fac.department}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                                  count > 0
+                                    ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                    : 'bg-slate-100 dark:bg-[#323846] text-slate-400'
+                                }`}
+                              >
+                                {count > 0 && <Trash2 className="w-2.5 h-2.5" />}
+                                <span>{count} {count === 1 ? 'slot' : 'slots'}</span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
             </div>
           )}
 
-          {/* Class Selector */}
+          {/* Course / Class Selector */}
           <div className="theme-dropdown-trigger flex items-center gap-1 px-2.5 py-1.5 rounded-xl border transition-colors">
             <Filter className="w-3 h-3 text-brand shrink-0" />
             <select
@@ -138,10 +320,10 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
               onChange={(e) => onSelectBatch(e.target.value)}
               className="text-xs font-bold bg-transparent border-none focus:outline-hidden cursor-pointer"
             >
-              <option value="ALL">All Classes</option>
+              <option value="ALL">All Courses</option>
               {availableBatches.map((b) => (
                 <option key={b} value={b}>
-                  {b.startsWith('Class') ? b : `Class: ${b}`}
+                  {b.includes('Sem') || b.startsWith('Class') ? b : `Class: ${b}`}
                 </option>
               ))}
             </select>

@@ -21,7 +21,7 @@ export type ERPModuleId =
   | 'notices'
   | 'settings';
 
-export type UserRole = 'Admin' | 'Faculty' | 'Student';
+export type UserRole = 'Admin' | 'Director' | 'Faculty' | 'Student';
 
 export type ColorThemeId =
   | 'starline'
@@ -43,10 +43,37 @@ export interface ColorThemeOption {
   previewBg: string;
 }
 
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export type RequestableUserRole = 'Student' | 'Faculty' | 'Director';
+
+export interface RoleApprovalRequest {
+  id: string;
+  uid: string;
+  name: string;
+  email: string;
+  requestedRole: RequestableUserRole;
+  department: string;
+  designation: string;
+  employeeId: string;
+  status: ApprovalStatus;
+  authProvider?: 'password' | 'google';
+  createdAt: string;
+  updatedAt?: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  rejectedReason?: string;
+}
+
 export interface UserProfile {
   uid?: string;
   name: string;
   role: UserRole;
+  approvalStatus?: ApprovalStatus;
+  requestedRole?: RequestableUserRole;
+  rejectedReason?: string;
+  approvedBy?: string;
+  approvedAt?: string;
   email: string;
   avatar: string;
   department: string;
@@ -62,9 +89,14 @@ export interface UserProfile {
   bloodGroup?: string;
   dob?: string;
   address?: string;
+  city?: string;
   emergencyContactName?: string;
   emergencyContactPhone?: string;
   bio?: string;
+  mustChangePassword?: boolean;
+  registrationSource?: 'Manual' | 'Google Form';
+  admissionId?: string;
+  passwordChangedAt?: string;
 }
 
 export interface Student {
@@ -83,9 +115,13 @@ export interface Student {
   status: 'Active' | 'On Leave' | 'Graduated' | 'Suspended';
   mentor: string;
   phone: string;
+  address?: string;
+  city?: string;
   admissionYear: number;
   hostelRoom?: string;
   creditsEarned: number;
+  registrationSource?: 'Manual' | 'Google Form';
+  admissionId?: string;
 }
 
 export interface FacultyMember {
@@ -95,7 +131,15 @@ export interface FacultyMember {
   email: string;
   avatar: string;
   department: string;
-  designation: 'Professor' | 'Associate Professor' | 'Assistant Professor' | 'Department Chair' | 'Adjunct Fellow';
+  designation:
+    | 'Director'
+    | 'HOD'
+    | 'Coordinator'
+    | 'Professor'
+    | 'Associate Professor'
+    | 'Assistant Professor'
+    | 'Department Chair'
+    | 'Adjunct Fellow';
   specialization: string;
   coursesAssigned: string[];
   weeklyHours: number;
@@ -112,14 +156,49 @@ export interface AdmissionCandidate {
   applicationNo: string;
   candidateName: string;
   email: string;
+  phone?: string;
+  address?: string;
+  city?: string;
   programApplied: string;
-  department: string;
+  department?: string;
   entranceScore: number;
-  maxScore: number;
+  maxScore?: number;
   stage: 'Applied' | 'Reviewing' | 'Interview Scheduled' | 'Offered' | 'Enrolled' | 'Rejected';
-  category: 'General' | 'Merit Scholar' | 'International' | 'Sports Quota';
+  category?: 'General' | 'Merit Scholar' | 'International' | 'Sports Quota';
   appliedDate: string;
   documentsVerified: boolean;
+  assignedCounselor?: string;
+  source?: 'Manual' | 'Google Form';
+  googleFormResponseId?: string;
+  enrollmentNo?: string;
+  studentUid?: string;
+  studentAccountProvisioned?: boolean;
+  registrationEmailStatus?: 'Pending' | 'Sent' | 'Failed';
+  registrationEmailSentAt?: string;
+  registrationEmailError?: string;
+}
+
+export interface AdmissionFormFieldQuestionIds {
+  name?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  coursePreferred?: string;
+}
+
+export interface AdmissionFormConfig {
+  id: string;
+  formId: string;
+  title: string;
+  responderUri: string;
+  editUri: string;
+  createdAt: string;
+  updatedAt: string;
+  createdByEmail?: string;
+  lastSyncedAt?: string;
+  totalSyncedResponses?: number;
+  fieldQuestionIds: AdmissionFormFieldQuestionIds;
 }
 
 export interface AcademicCourse {
@@ -185,7 +264,7 @@ export interface StudentAttendanceRecord {
   date: string;
   timeSlot?: string;
   status: 'Present' | 'Absent' | 'Late';
-  markedBy: 'Student' | 'Faculty';
+  markedBy: 'Student' | 'Faculty' | 'Director';
   facultyName?: string;
   facultyId?: string;
   remarks?: string;
@@ -201,7 +280,7 @@ export interface AppNotification {
   time: string;
   timestamp: number;
   read: boolean;
-  type?: 'attendance' | 'academic' | 'exam' | 'fee' | 'general' | 'warning' | 'substitute';
+  type?: 'attendance' | 'academic' | 'exam' | 'fee' | 'general' | 'warning' | 'substitute' | 'role_request';
   metadata?: {
     courseCode?: string;
     courseTitle?: string;
@@ -209,6 +288,16 @@ export interface AppNotification {
     status?: 'Present' | 'Absent' | 'Late' | 'Missed' | 'Covered' | 'Cover Requested';
     markedBy?: string;
     studentName?: string;
+    requestUid?: string;
+    requestedRole?: RequestableUserRole;
+    applicantName?: string;
+    applicantEmail?: string;
+    department?: string;
+    designation?: string;
+    employeeId?: string;
+    requestStatus?: ApprovalStatus;
+    authProvider?: 'password' | 'google';
+    createdAt?: string;
   };
 }
 
@@ -223,6 +312,8 @@ export interface TimetableSlot {
   facultyEmail?: string;
   room: string;
   batch: string;
+  program?: string;
+  semester?: number;
   type: 'Lecture' | 'Lab' | 'Tutorial' | 'Seminar' | 'Break';
   startTime?: string; // 24-hr format like "09:00"
   endTime?: string;   // 24-hr format like "10:30"
@@ -491,6 +582,8 @@ export interface LecturePlanItem {
   date: string; // YYYY-MM-DD
   timeSlot?: string; // e.g., "09:00 AM - 10:30 AM"
   topicName: string;
+  unit?: string;
+  program?: string;
   courseCode?: string;
   courseTitle?: string;
   semester?: number;

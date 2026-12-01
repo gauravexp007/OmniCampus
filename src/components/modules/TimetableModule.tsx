@@ -10,9 +10,11 @@ import {
   ShieldCheck,
   CalendarDays,
   AlertTriangle,
+  RotateCcw,
+  CheckCircle2,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { TimetableSlot } from '../../types';
+import { TimetableSlot, FacultyMember } from '../../types';
 import {
   TimetableDay,
   detectTimetableConflicts,
@@ -29,6 +31,8 @@ import {
   LUNCH_BREAK_START_MIN,
   LUNCH_BREAK_END_MIN,
   LUNCH_BREAK_LABEL,
+  formatSlotCourseSemester,
+  isValidTimetableDuration,
 } from '../timetable/TimetableTypes';
 import { TimetableHeader } from '../timetable/TimetableHeader';
 import { TimetableGrid } from '../timetable/TimetableGrid';
@@ -49,6 +53,7 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
     addTimetableSlot,
     updateTimetableSlot,
     deleteTimetableSlot,
+    clearFacultyTimetable,
     batchSetTimetableSlots,
     role,
     faculty,
@@ -56,19 +61,38 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
   } = useERP();
 
   const isAdmin = role === 'Admin';
+  const isDirector = role === 'Director';
   const isFaculty = role === 'Faculty';
   const canEdit = isAdmin; // Strictly Admin only!
 
-  // Faculty identity
+  // Director scope: 'mine' (own teaching timetable like Faculty) or 'faculty' (inspect any faculty's timetable)
+  const [directorViewScope, setDirectorViewScope] = useState<'mine' | 'faculty'>(() => {
+    if (role === 'Director' && typeof window !== 'undefined') {
+      const pending = sessionStorage.getItem('omnicampus_director_inspect_timetable');
+      if (pending) return 'faculty';
+    }
+    return 'mine';
+  });
+
+  // Faculty / Director identity
   const currentFacultyId =
-    currentUser?.idNumber || currentUser?.employeeId || currentUser?.facultyId || '';
+    currentUser?.idNumber || (currentUser as any)?.employeeId || (currentUser as any)?.facultyId || '';
   const currentFacultyEmail = currentUser?.email?.toLowerCase().trim() || '';
   const currentFacultyName = currentUser?.name?.toLowerCase().trim() || '';
 
   // Filters & Views
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string | null>(null);
   const [selectedBatch, setSelectedBatch] = useState<string>('ALL');
-  const [selectedFacultyFilter, setSelectedFacultyFilter] = useState<string>('ALL');
+  const [selectedFacultyFilter, setSelectedFacultyFilter] = useState<string>(() => {
+    if (role === 'Director' && typeof window !== 'undefined') {
+      const pending = sessionStorage.getItem('omnicampus_director_inspect_timetable');
+      if (pending) {
+        sessionStorage.removeItem('omnicampus_director_inspect_timetable');
+        return pending;
+      }
+    }
+    return 'ALL';
+  });
   const [viewMode, setViewMode] = useState<'grid' | 'day' | 'agenda'>('grid');
   const [selectedDay, setSelectedDay] = useState<TimetableDay>('Monday');
 
@@ -79,6 +103,10 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
   const [editingSlot, setEditingSlot] = useState<Partial<TimetableSlot> | null>(null);
   const [viewingSlotDetail, setViewingSlotDetail] = useState<TimetableSlot | null>(null);
   const [lunchWarning, setLunchWarning] = useState<string | null>(null);
+  const [clearedBanner, setClearedBanner] = useState<{
+    facultyName: string;
+    removedSlots: TimetableSlot[];
+  } | null>(null);
 
   const showLunchBreakBlockedNotice = (reason?: string) => {
     const msg =
@@ -90,19 +118,20 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
     }, 5000);
   };
 
-  // Available batches
+  // Available courses & semesters
   const availableBatches = useMemo(() => {
     const set = new Set<string>();
     timetableSlots.forEach((s) => {
-      if (s.batch && s.batch !== 'All Batches') set.add(s.batch);
+      set.add(formatSlotCourseSemester(s));
     });
     return Array.from(set);
   }, [timetableSlots]);
 
   // Active slots filtered according to Role & Selection
-  // Faculty only sees periods assigned to them by Admin!
+  // Faculty (and Director in 'mine' scope) sees periods assigned to them by Admin.
+  // Admin (and Director in 'faculty' oversight scope) can filter by any faculty or view all.
   const visibleSlots = useMemo(() => {
-    if (isFaculty) {
+    if (isFaculty || (isDirector && directorViewScope === 'mine')) {
       return timetableSlots.filter((slot) => {
         if (slot.facultyId && currentFacultyId && slot.facultyId.toLowerCase() === currentFacultyId.toLowerCase()) {
           return true;
@@ -120,22 +149,97 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
       });
     }
 
-    if (isAdmin && selectedFacultyFilter !== 'ALL') {
-      return timetableSlots.filter(
-        (slot) => slot.facultyId === selectedFacultyFilter || slot.instructor === selectedFacultyFilter
+    if ((isAdmin || (isDirector && directorViewScope === 'faculty')) && selectedFacultyFilter !== 'ALL') {
+      const targetFac = faculty.find(
+        (f) =>
+          f.employeeId === selectedFacultyFilter ||
+          f.id === selectedFacultyFilter ||
+          f.name === selectedFacultyFilter
       );
+      const targetEmp = (targetFac?.employeeId || selectedFacultyFilter).trim().toLowerCase();
+      const targetId = (targetFac?.id || '').trim().toLowerCase();
+      const targetEmail = (targetFac?.email || '').trim().toLowerCase();
+      const targetName = (targetFac?.name || selectedFacultyFilter).trim().toLowerCase();
+
+      return timetableSlots.filter((slot) => {
+        const sFacId = (slot.facultyId || '').trim().toLowerCase();
+        const sEmail = (slot.facultyEmail || '').trim().toLowerCase();
+        const sInst = (slot.instructor || '').trim().toLowerCase();
+        return (
+          (Boolean(targetEmp) && sFacId === targetEmp) ||
+          (Boolean(targetId) && sFacId === targetId) ||
+          (Boolean(targetEmail) && sEmail === targetEmail) ||
+          (Boolean(targetName) && sInst === targetName)
+        );
+      });
     }
 
     return timetableSlots;
   }, [
     timetableSlots,
     isFaculty,
+    isDirector,
+    directorViewScope,
     isAdmin,
     currentFacultyId,
     currentFacultyEmail,
     currentFacultyName,
     selectedFacultyFilter,
+    faculty,
   ]);
+
+  // Per-faculty slot counts for the 1-click Clear Faculty Timetable control
+  const facultySlotCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    faculty.forEach((fac) => {
+      const cleanEmp = (fac.employeeId || '').trim().toLowerCase();
+      const cleanId = (fac.id || '').trim().toLowerCase();
+      const cleanEmail = (fac.email || '').trim().toLowerCase();
+      const cleanName = (fac.name || '').trim().toLowerCase();
+
+      const count = timetableSlots.filter((slot) => {
+        const sFacId = (slot.facultyId || '').trim().toLowerCase();
+        const sEmail = (slot.facultyEmail || '').trim().toLowerCase();
+        const sInst = (slot.instructor || '').trim().toLowerCase();
+        return (
+          (Boolean(cleanEmp) && sFacId === cleanEmp) ||
+          (Boolean(cleanId) && sFacId === cleanId) ||
+          (Boolean(cleanEmail) && sEmail === cleanEmail) ||
+          (Boolean(cleanName) && sInst === cleanName)
+        );
+      }).length;
+
+      if (fac.employeeId) counts[fac.employeeId] = count;
+      if (fac.id) counts[fac.id] = count;
+    });
+    return counts;
+  }, [faculty, timetableSlots]);
+
+  // Handler: Clear all timetable slots for a specific faculty member in one click (Admin only)
+  const handleClearFacultyTimetable = async (targetFaculty: FacultyMember) => {
+    if (!isAdmin) return;
+    const removed = await clearFacultyTimetable({
+      facultyId: targetFaculty.id,
+      employeeId: targetFaculty.employeeId,
+      email: targetFaculty.email,
+      name: targetFaculty.name,
+    });
+    if (removed.length > 0) {
+      setClearedBanner({
+        facultyName: targetFaculty.name,
+        removedSlots: removed,
+      });
+    }
+  };
+
+  // Handler: Restore just-cleared faculty timetable slots (Undo)
+  const handleUndoClearFacultyTimetable = () => {
+    if (!clearedBanner) return;
+    clearedBanner.removedSlots.forEach((slot) => {
+      addTimetableSlot(slot);
+    });
+    setClearedBanner(null);
+  };
 
   // Detected conflicts
   const conflicts = useMemo(() => {
@@ -156,28 +260,32 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
       return;
     }
 
-    // Automatically clamp default duration so it never crosses 1:00 PM Lunch Break or 4:45 PM end of day
-    let defaultDuration = 90;
-    if (startMin < LUNCH_BREAK_START_MIN && startMin + defaultDuration > LUNCH_BREAK_START_MIN) {
-      defaultDuration = Math.max(30, LUNCH_BREAK_START_MIN - startMin);
+    // Lectures in the timetable are strictly 1 hour (60 mins) or 2 hours (120 mins).
+    // Default to 1 hour and nudge start time slightly earlier if clicking near 1:00 PM Lunch or 4:45 PM close.
+    const defaultDuration = 60;
+    let adjustedStartMin = startMin;
+    if (adjustedStartMin < LUNCH_BREAK_START_MIN && adjustedStartMin + defaultDuration > LUNCH_BREAK_START_MIN) {
+      adjustedStartMin = LUNCH_BREAK_START_MIN - defaultDuration;
     }
-    if (startMin + defaultDuration > CLASS_DAY_END_MIN) {
-      defaultDuration = Math.max(30, CLASS_DAY_END_MIN - startMin);
+    if (adjustedStartMin + defaultDuration > CLASS_DAY_END_MIN) {
+      adjustedStartMin = CLASS_DAY_END_MIN - defaultDuration;
     }
 
     setSelectedDay(day);
     setEditingSlot({
       day,
-      time: `${formatMinutesToTime(startMin)} - ${formatMinutesToTime(startMin + defaultDuration)}`,
-      startTime: formatMinutesToTime(startMin),
-      endTime: formatMinutesToTime(startMin + defaultDuration),
+      time: `${formatMinutesToTime(adjustedStartMin)} - ${formatMinutesToTime(adjustedStartMin + defaultDuration)}`,
+      startTime: formatMinutesToTime(adjustedStartMin),
+      endTime: formatMinutesToTime(adjustedStartMin + defaultDuration),
       courseCode: '',
       courseTitle: '',
       instructor: faculty[0]?.name || 'Faculty Member',
       facultyId: faculty[0]?.employeeId || '',
       facultyEmail: faculty[0]?.email || '',
       room: 'Hall 101',
-      batch: selectedBatch !== 'ALL' ? selectedBatch : 'Class CS-A',
+      program: 'B.Tech CSE',
+      semester: 6,
+      batch: selectedBatch !== 'ALL' ? selectedBatch : 'B.Tech CSE · Sem 6',
       type: 'Lecture',
       colorTheme: 'pastel-blue',
       durationMinutes: defaultDuration,
@@ -198,18 +306,27 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
   // Handler: Save slot (Admin only)
   const handleSaveSlot = (slotData: Omit<TimetableSlot, 'id'> & { id?: string }) => {
     if (!isAdmin) return;
-    if (slotOverlapsLunchBreak(slotData.time, slotData.durationMinutes)) {
+    const parsedTime = parseTimeToMinutes(slotData.time);
+    const effectiveDuration = slotData.durationMinutes || parsedTime.end - parsedTime.start;
+    if (!isValidTimetableDuration(effectiveDuration)) {
+      showLunchBreakBlockedNotice(
+        'Lectures in the timetable can only be 1 hour (60 mins) or 2 hours (120 mins).'
+      );
+      return;
+    }
+    if (slotOverlapsLunchBreak(slotData.time, effectiveDuration)) {
       showLunchBreakBlockedNotice();
       return;
     }
-    if (!slotWithinClassHours(slotData.time, slotData.durationMinutes)) {
+    if (!slotWithinClassHours(slotData.time, effectiveDuration)) {
       showLunchBreakBlockedNotice(`Classes are strictly allowed only between ${CLASS_HOURS_LABEL}.`);
       return;
     }
-    if (slotData.id) {
-      updateTimetableSlot(slotData.id, slotData);
+    const normalizedSlotData = { ...slotData, durationMinutes: effectiveDuration };
+    if (normalizedSlotData.id) {
+      updateTimetableSlot(normalizedSlotData.id, normalizedSlotData);
     } else {
-      addTimetableSlot(slotData);
+      addTimetableSlot(normalizedSlotData);
     }
     setIsBlockModalOpen(false);
     setEditingSlot(null);
@@ -225,9 +342,15 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
     }
   };
 
-  // Handler: Resize slot duration (Admin only)
+  // Handler: Resize slot duration (Admin only — strictly 1 hour or 2 hours)
   const handleResizeSlot = (id: string, newDuration: number) => {
     if (!isAdmin) return;
+    if (!isValidTimetableDuration(newDuration)) {
+      showLunchBreakBlockedNotice(
+        'Lectures in the timetable can only be 1 hour (60 mins) or 2 hours (120 mins).'
+      );
+      return;
+    }
     const slot = timetableSlots.find((s) => s.id === id);
     if (!slot) return;
 
@@ -269,7 +392,7 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
     const slot = timetableSlots.find((s) => s.id === id);
     if (!slot) return;
 
-    const duration = slot.durationMinutes || 90;
+    const duration = slot.durationMinutes || 60;
     const newEndTimeMinutes = newStartTimeMinutes + duration;
     if (overlapsLunchBreak(newStartTimeMinutes, newEndTimeMinutes)) {
       showLunchBreakBlockedNotice(
@@ -304,6 +427,7 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
     if (!isAdmin) return;
     const safeSlots = newSlots.filter(
       (s) =>
+        isValidTimetableDuration(s.durationMinutes) &&
         !slotOverlapsLunchBreak(s.time, s.durationMinutes) &&
         slotWithinClassHours(s.time, s.durationMinutes)
     );
@@ -327,19 +451,21 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
           if (!isAdmin) return;
           setEditingSlot({
             day: 'Monday',
-            time: '09:15 AM - 10:45 AM',
+            time: '09:15 AM - 10:15 AM',
             startTime: '09:15 AM',
-            endTime: '10:45 AM',
+            endTime: '10:15 AM',
             courseCode: '',
             courseTitle: '',
             instructor: faculty[0]?.name || 'Faculty Member',
             facultyId: faculty[0]?.employeeId || '',
             facultyEmail: faculty[0]?.email || '',
             room: 'Hall 101',
-            batch: 'Class CS-A',
+            program: 'B.Tech CSE',
+            semester: 6,
+            batch: 'B.Tech CSE · Sem 6',
             type: 'Lecture',
             colorTheme: 'pastel-blue',
-            durationMinutes: 90,
+            durationMinutes: 60,
           });
           setIsBlockModalOpen(true);
         }}
@@ -358,21 +484,68 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
         onChangeViewMode={(mode) => setViewMode(mode)}
         isAdmin={isAdmin}
         isFaculty={isFaculty}
+        isDirector={isDirector}
+        directorViewScope={directorViewScope}
+        onChangeDirectorViewScope={(scope) => setDirectorViewScope(scope)}
         facultyId={currentFacultyId}
         facultyName={currentUser?.name}
         totalSlots={visibleSlots.length}
         onOpenLecturePlan={onOpenLecturePlan}
         lecturePlanCount={lecturePlans.length}
         missedLectureCount={lecturePlans.filter((p) => p.status === 'missed').length}
+        facultySlotCounts={facultySlotCounts}
+        onClearFacultyTimetable={handleClearFacultyTimetable}
       />
 
-      {/* Faculty Notice: Read-only assigned schedule */}
-      {isFaculty && (
+      {/* Cleared Faculty Timetable Feedback Banner with 1-Click Undo */}
+      <AnimatePresence>
+        {clearedBanner && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-300 dark:border-emerald-700 flex flex-wrap items-center justify-between gap-3 text-xs font-bold text-emerald-900 dark:text-emerald-100"
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                Cleared {clearedBanner.removedSlots.length} scheduled{' '}
+                {clearedBanner.removedSlots.length === 1 ? 'period' : 'periods'} for{' '}
+                {clearedBanner.facultyName}.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleUndoClearFacultyTimetable}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#232832] border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Undo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setClearedBanner(null)}
+                className="p-1 rounded-lg hover:bg-emerald-200/60 dark:hover:bg-emerald-900/60 cursor-pointer shrink-0"
+                aria-label="Dismiss cleared timetable notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Faculty / Director Personal Mode Notice: Read-only assigned schedule */}
+      {(isFaculty || (isDirector && directorViewScope === 'mine')) && (
         <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#2b2b2b] border border-slate-200 dark:border-[#4d4d4d] flex items-center justify-between text-xs text-slate-700 dark:text-slate-200">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="font-semibold">
-              Assigned to {currentUser?.name} [{currentFacultyId || 'FAC-OFFICIAL'}]. Timetable is managed exclusively by University Administration.
+              Assigned to {currentUser?.name} [{currentFacultyId || (isDirector ? 'DIR-OFFICIAL' : 'FAC-OFFICIAL')}].
+              {isDirector
+                ? ' Switch to "Faculty Timetables" above to inspect any faculty member’s schedule.'
+                : ' Timetable is managed exclusively by University Administration.'}
             </span>
           </div>
           <span className="text-[11px] font-bold text-slate-400 hidden sm:inline">
@@ -412,8 +585,10 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
           <div className="flex items-center gap-2">
             <CalendarDays className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
             <span className="font-semibold">
-              {isFaculty
-                ? `No teaching periods assigned to your faculty ID (${currentFacultyId || 'Faculty'}) yet. Daily Lunch Break (${LUNCH_BREAK_LABEL}) is shown across all weekdays.`
+              {isFaculty || (isDirector && directorViewScope === 'mine')
+                ? `No teaching periods assigned to your ID (${currentFacultyId || (isDirector ? 'Director' : 'Faculty')}) yet. Daily Lunch Break (${LUNCH_BREAK_LABEL}) is shown across all weekdays.`
+                : isDirector
+                ? `No lectures found for this faculty filter. Choose another faculty or "All Faculty Timetables" above.`
                 : `No lectures scheduled yet. Click any open slot outside the mandatory ${LUNCH_BREAK_LABEL} Lunch Break or use the Generator.`}
             </span>
           </div>
@@ -423,19 +598,21 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
               onClick={() => {
                 setEditingSlot({
                   day: 'Monday',
-                  time: '09:15 AM - 10:45 AM',
+                  time: '09:15 AM - 10:15 AM',
                   startTime: '09:15 AM',
-                  endTime: '10:45 AM',
+                  endTime: '10:15 AM',
                   courseCode: '',
                   courseTitle: '',
                   instructor: faculty[0]?.name || 'Faculty Member',
                   facultyId: faculty[0]?.employeeId || '',
                   facultyEmail: faculty[0]?.email || '',
                   room: 'Hall 101',
-                  batch: 'Class CS-A',
+                  program: 'B.Tech CSE',
+                  semester: 6,
+                  batch: 'B.Tech CSE · Sem 6',
                   type: 'Lecture',
                   colorTheme: 'pastel-blue',
-                  durationMinutes: 90,
+                  durationMinutes: 60,
                 });
                 setIsBlockModalOpen(true);
               }}
@@ -584,10 +761,10 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500 flex items-center gap-1.5">
                     <GraduationCap className="w-3.5 h-3.5" />
-                    <span>Class</span>
+                    <span>Course & Semester</span>
                   </span>
                   <span className="font-bold text-slate-900 dark:text-white">
-                    {viewingSlotDetail.batch}
+                    {formatSlotCourseSemester(viewingSlotDetail)}
                   </span>
                 </div>
               </div>

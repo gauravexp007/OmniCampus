@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import {
   X,
@@ -25,6 +25,12 @@ import {
   overlapsLunchBreak,
   isWithinClassHours,
   LUNCH_BREAK_LABEL,
+  TIMETABLE_PROGRAMS,
+  TIMETABLE_SEMESTERS,
+  inferSlotProgramAndSemester,
+  getSubjectsForProgramSemester,
+  isValidTimetableDuration,
+  normalizeTimetableDuration,
 } from './TimetableTypes';
 import { InteractiveClockPicker } from './InteractiveClockPicker';
 import { FacultySearchSelector } from '../common/FacultySearchSelector';
@@ -59,11 +65,22 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
   const [instructor, setInstructor] = useState<string>(
     initialSlot?.instructor || (facultyList[0]?.name || 'Faculty Member')
   );
+  const initialCourseMeta = inferSlotProgramAndSemester(initialSlot);
   const [room, setRoom] = useState<string>(initialSlot?.room || 'Hall 101');
-  const [batch, setBatch] = useState<string>(initialSlot?.batch || 'Class CS-A');
+  const [program, setProgram] = useState<string>(initialCourseMeta.program);
+  const [semester, setSemester] = useState<number>(initialCourseMeta.semester);
+  const [isCustomSubject, setIsCustomSubject] = useState<boolean>(false);
   const [type, setType] = useState<TimetableSlot['type']>(initialSlot?.type || 'Lecture');
   const [colorTheme, setColorTheme] = useState<string>(initialSlot?.colorTheme || 'pastel-blue');
-  const [durationMinutes, setDurationMinutes] = useState<number>(initialSlot?.durationMinutes || 90);
+  const [durationMinutes, setDurationMinutes] = useState<number>(
+    normalizeTimetableDuration(initialSlot?.durationMinutes)
+  );
+
+  // Semester-filtered subjects list according to selected Semester & Course/Program
+  const semesterSubjects = useMemo(
+    () => getSubjectsForProgramSemester(semester, program),
+    [semester, program]
+  );
 
   // Time in minutes from midnight
   const [startTimeMinutes, setStartTimeMinutes] = useState<number>(() => {
@@ -86,10 +103,20 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
       setCourseCode(initialSlot.courseCode || '');
       setCourseTitle(initialSlot.courseTitle || '');
       setRoom(initialSlot.room || 'Hall 101');
-      setBatch(initialSlot.batch || 'Class CS-A');
+      const inferred = inferSlotProgramAndSemester(initialSlot);
+      setProgram(inferred.program);
+      setSemester(inferred.semester);
+      const subjectsForSlot = getSubjectsForProgramSemester(inferred.semester, inferred.program);
+      const hasExistingTitle = Boolean(initialSlot.courseTitle?.trim());
+      const matchesCatalog = subjectsForSlot.some(
+        (s) =>
+          s.name.toLowerCase() === (initialSlot.courseTitle || '').trim().toLowerCase() ||
+          s.code.toLowerCase() === (initialSlot.courseCode || '').trim().toLowerCase()
+      );
+      setIsCustomSubject(hasExistingTitle && !matchesCatalog);
       setType(initialSlot.type || 'Lecture');
       setColorTheme(initialSlot.colorTheme || 'pastel-blue');
-      setDurationMinutes(initialSlot.durationMinutes || 90);
+      setDurationMinutes(normalizeTimetableDuration(initialSlot.durationMinutes));
 
       // Match faculty
       if (initialSlot.facultyId) {
@@ -159,13 +186,18 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
   const isLunchBreakConflict = overlapsLunchBreak(startTimeMinutes, endTimeMinutes);
   // Official Class Hours validation (strictly 09:15 AM - 04:45 PM)
   const isOutsideClassHours = !isWithinClassHours(startTimeMinutes, endTimeMinutes);
+  // Strict Duration validation (only 1 hour or 2 hours allowed)
+  const isInvalidDuration = !isValidTimetableDuration(durationMinutes);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!courseTitle.trim()) return;
-    if (isLunchBreakConflict || isOutsideClassHours) return;
+    if (isLunchBreakConflict || isOutsideClassHours || isInvalidDuration) return;
 
     const matchedFaculty = facultyList.find((f) => f.employeeId === selectedFacultyId);
+
+    const cleanProgram = program.trim() || 'B.Tech CSE';
+    const cleanSemester = Math.min(8, Math.max(1, Number(semester) || 1));
 
     onSave({
       id: initialSlot?.id,
@@ -180,7 +212,9 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
       facultyEmail: matchedFaculty?.email || '',
       instructor: instructor.trim() || matchedFaculty?.name || 'Faculty Member',
       room: room.trim() || 'Room 101',
-      batch: batch.trim() || 'All Batches',
+      program: cleanProgram,
+      semester: cleanSemester,
+      batch: `${cleanProgram} · Sem ${cleanSemester}`,
       type,
       colorTheme,
     });
@@ -238,22 +272,124 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
             </div>
           </div>
 
-          {/* Subject Title & Code - Large Comfortable Inputs */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                Subject Title *
+          {/* Course / Program & Semester Selection (Filters Subject Dropdown Below) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5 flex items-center gap-1">
+                <GraduationCap className="w-3.5 h-3.5 text-slate-400" />
+                <span>Course / Program</span>
               </label>
-              <div className="relative">
+              <select
+                value={TIMETABLE_PROGRAMS.includes(program) ? program : 'CUSTOM'}
+                onChange={(e) => {
+                  if (e.target.value !== 'CUSTOM') {
+                    const nextProg = e.target.value;
+                    setProgram(nextProg);
+                    const nextSubs = getSubjectsForProgramSemester(semester, nextProg);
+                    if (!isCustomSubject && !nextSubs.some((s) => s.name === courseTitle)) {
+                      setCourseTitle('');
+                      setCourseCode('');
+                    }
+                  }
+                }}
+                className="w-full py-3 px-3.5 text-xs font-bold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
+              >
+                {!TIMETABLE_PROGRAMS.includes(program) && (
+                  <option value="CUSTOM">{program}</option>
+                )}
+                {TIMETABLE_PROGRAMS.map((prog) => (
+                  <option key={prog} value={prog}>
+                    {prog}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5 flex items-center gap-1">
+                <BookOpen className="w-3.5 h-3.5 text-slate-400" />
+                <span>Semester</span>
+              </label>
+              <select
+                value={semester}
+                onChange={(e) => {
+                  const nextSem = Number(e.target.value);
+                  setSemester(nextSem);
+                  const nextSubs = getSubjectsForProgramSemester(nextSem, program);
+                  if (!isCustomSubject && !nextSubs.some((s) => s.name === courseTitle)) {
+                    setCourseTitle('');
+                    setCourseCode('');
+                  }
+                }}
+                className="w-full py-3 px-3.5 text-xs font-bold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
+              >
+                {TIMETABLE_SEMESTERS.map((sem) => (
+                  <option key={sem} value={sem}>
+                    Semester {sem}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Subject Dropdown (According to Selected Semester) & Course Code */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2 space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                Subject (Semester {semester}) *
+              </label>
+              <select
+                required={!isCustomSubject}
+                value={
+                  isCustomSubject
+                    ? '__CUSTOM__'
+                    : semesterSubjects.find(
+                        (s) => s.name.toLowerCase() === courseTitle.trim().toLowerCase()
+                      )?.name || ''
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__CUSTOM__') {
+                    setIsCustomSubject(true);
+                    return;
+                  }
+                  setIsCustomSubject(false);
+                  const matched = semesterSubjects.find((s) => s.name === val);
+                  if (matched) {
+                    setCourseTitle(matched.name);
+                    setCourseCode(matched.code);
+                    if (matched.defaultType) {
+                      setType(matched.defaultType);
+                      if (matched.defaultType === 'Lab') setColorTheme('pastel-teal');
+                      else if (matched.defaultType === 'Seminar') setColorTheme('pastel-pink');
+                      else setColorTheme('pastel-blue');
+                    }
+                  } else {
+                    setCourseTitle('');
+                    setCourseCode('');
+                  }
+                }}
+                className="w-full py-3 px-4 text-sm font-bold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand shadow-2xs"
+              >
+                <option value="">Select Subject for Semester {semester}...</option>
+                {semesterSubjects.map((sub) => (
+                  <option key={sub.code} value={sub.name}>
+                    {sub.code} — {sub.name}
+                  </option>
+                ))}
+                <option value="__CUSTOM__">+ Custom / Other Subject...</option>
+              </select>
+
+              {isCustomSubject && (
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Database Systems"
+                  placeholder="Enter custom subject title..."
                   value={courseTitle}
                   onChange={(e) => setCourseTitle(e.target.value)}
-                  className="w-full py-3 px-4 text-sm font-semibold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand shadow-2xs"
+                  className="w-full py-2.5 px-4 text-sm font-semibold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand shadow-2xs"
                 />
-              </div>
+              )}
             </div>
 
             <div>
@@ -262,7 +398,7 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
               </label>
               <input
                 type="text"
-                placeholder="e.g. CS-301"
+                placeholder="e.g. CS-601"
                 value={courseCode}
                 onChange={(e) => setCourseCode(e.target.value)}
                 className="w-full py-3 px-4 text-sm font-mono font-bold uppercase bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand shadow-2xs"
@@ -301,18 +437,18 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
           {/* Interactive Clock Time Picker */}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-              Select Time & Duration (Visual Clock)
+              Select Time & Duration (1 Hour or 2 Hours Only)
             </label>
             <InteractiveClockPicker
               startTimeMinutes={startTimeMinutes}
               durationMinutes={durationMinutes}
               onChangeStartTime={(min) => setStartTimeMinutes(min)}
-              onChangeDuration={(dur) => setDurationMinutes(dur)}
+              onChangeDuration={(dur) => setDurationMinutes(normalizeTimetableDuration(dur))}
             />
           </div>
 
-          {/* Session Type, Room & Batch */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Session Type & Room */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
                 Session Type
@@ -348,20 +484,6 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
                 placeholder="e.g. Hall 301"
                 value={room}
                 onChange={(e) => setRoom(e.target.value)}
-                className="w-full py-3 px-3.5 text-xs font-semibold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5 flex items-center gap-1">
-                <GraduationCap className="w-3.5 h-3.5 text-slate-400" />
-                <span>Class</span>
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Class CS-A, Class 101"
-                value={batch}
-                onChange={(e) => setBatch(e.target.value)}
                 className="w-full py-3 px-3.5 text-xs font-semibold bg-slate-50 dark:bg-[#383838] border border-slate-200 dark:border-[#525252] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
               />
             </div>
@@ -420,6 +542,19 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
                 <p className="font-extrabold">Outside Class Hours ({CLASS_HOURS_LABEL})</p>
                 <p className="text-[11px] text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed">
                   Classes can only be scheduled starting at or after 09:15 AM and ending by 04:45 PM.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Duration Restriction Alert (Blocking) */}
+          {isInvalidDuration && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-300 dark:border-rose-700 flex items-start gap-2.5 text-xs text-rose-900 dark:text-rose-100">
+              <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-extrabold">Duration Restricted to 1 Hour or 2 Hours</p>
+                <p className="text-[11px] text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed">
+                  Lectures in the timetable can only be 1 hour (60 mins) or 2 hours (120 mins).
                 </p>
               </div>
             </div>
@@ -486,13 +621,15 @@ export const TimetableBlockModal: React.FC<TimetableBlockModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isLunchBreakConflict || isOutsideClassHours}
+                disabled={isLunchBreakConflict || isOutsideClassHours || isInvalidDuration}
                 className="px-6 py-2.5 rounded-2xl bg-brand hover:bg-brand-hover disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-black shadow-sm transition-all cursor-pointer"
               >
                 {isLunchBreakConflict
                   ? 'Blocked (Lunch Break)'
                   : isOutsideClassHours
                   ? 'Outside Class Hours'
+                  : isInvalidDuration
+                  ? 'Only 1 Hr or 2 Hrs Allowed'
                   : isEditing
                   ? 'Save Changes'
                   : 'Assign to Schedule'}

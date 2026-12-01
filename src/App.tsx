@@ -33,6 +33,7 @@ import { SettingsModule } from './components/modules/SettingsModule';
 import { UserFilesModule } from './components/modules/UserFilesModule';
 import { ProfileModule } from './components/modules/ProfileModule';
 import { AuthScreen } from './components/auth/AuthScreen';
+import { PendingApprovalScreen } from './components/auth/PendingApprovalScreen';
 import { CampusSkeletonPreview } from './components/common/CampusSkeletonPreview';
 import { SetNewPasswordScreen } from './components/auth/SetNewPasswordScreen';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
@@ -40,7 +41,16 @@ import { GradientGreyBackground } from './components/common/GradientGreyBackgrou
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 function ERPAppContent() {
-  const { role, currentUser, setRole, firebaseUser, isAuthLoading } = useERP();
+  const {
+    role,
+    currentUser,
+    setRole,
+    firebaseUser,
+    isAuthLoading,
+    completeFirstLoginPasswordSetup,
+    resubmitRoleRequest,
+    logout,
+  } = useERP();
   const network = useNetworkStatus();
   const [currentModule, setCurrentModule] = useState<ERPModuleId>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -129,6 +139,47 @@ function ERPAppContent() {
   // Gate ERP behind Firebase sign-in / sign-up
   if (!firebaseUser) {
     return <AuthScreen />;
+  }
+
+  // Gate pending or rejected Director / Faculty accounts until Administrator approves
+  if (
+    role !== 'Admin' &&
+    (currentUser.approvalStatus === 'pending' || currentUser.approvalStatus === 'rejected')
+  ) {
+    return (
+      <PendingApprovalScreen
+        user={currentUser}
+        onSignOut={() => {
+          void logout();
+        }}
+        onReapply={resubmitRoleRequest}
+      />
+    );
+  }
+
+  // First-time student login after Google Form registration: show auto-created profile & set personal password
+  if (currentUser.mustChangePassword) {
+    return (
+      <SetNewPasswordScreen
+        mode="firstLogin"
+        email={currentUser.email}
+        studentProfile={{
+          name: currentUser.name,
+          email: currentUser.email,
+          enrollmentNo: currentUser.idNumber,
+          program: currentUser.program,
+          phone: currentUser.phone,
+          city: currentUser.city,
+          address: currentUser.address,
+        }}
+        onComplete={async () => {
+          await completeFirstLoginPasswordSetup();
+        }}
+        onSignOut={() => {
+          void logout();
+        }}
+      />
+    );
   }
 
   const renderModuleContent = () => {

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
 import {
   Student,
   FacultyMember,
@@ -19,17 +19,34 @@ import {
   AnnouncementItem,
   UserRole,
   UserProfile,
+  ApprovalStatus,
+  RequestableUserRole,
+  RoleApprovalRequest,
   ERPModuleId,
   ColorThemeId,
   ColorThemeOption,
   UserUploadedFile,
   LecturePlanItem,
+  AdmissionFormConfig,
 } from '../types';
+import {
+  sendStudentRegistrationEmail,
+  type ParsedFormSubmission,
+} from '../services/googleFormsService';
+import {
+  provisionStudentAccountFromRegistration,
+  deriveDepartmentFromCourse,
+  generateStudentEnrollmentNo,
+} from '../services/studentOnboardingService';
 import { loginProfiles } from '../data/mockData';
 import { auth, db } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
-import { getSketchAvatar } from '../utils/sketchAvatars';
+import {
+  getSketchAvatar,
+  isEmptyOrLegacyDefaultAvatar,
+  resolveProfileAvatar,
+} from '../utils/sketchAvatars';
 import {
   collection,
   doc,
@@ -42,7 +59,13 @@ import {
   getDocs,
 } from 'firebase/firestore';
 
-export const ADMIN_EMAIL = 'fab.gaurav007@gmail.com';
+import {
+  ADMIN_EMAIL,
+  ADMIN_EMAILS,
+  isDesignatedAdminEmail,
+} from '../lib/adminConfig';
+
+export { ADMIN_EMAIL, ADMIN_EMAILS, isDesignatedAdminEmail };
 
 // Kept as safe no-op exports for compatibility — never delete or hide real saved Firestore records
 export const ALL_DEMO_IDS = new Set<string>();
@@ -169,6 +192,7 @@ interface ERPContextType {
   students: Student[];
   faculty: FacultyMember[];
   admissions: AdmissionCandidate[];
+  admissionFormConfig: AdmissionFormConfig | null;
   courses: AcademicCourse[];
   attendanceRecords: AttendanceRecord[];
   facultyAttendanceRecords: FacultyAttendanceRecord[];
@@ -184,6 +208,12 @@ interface ERPContextType {
   documents: DocumentRecord[];
   announcements: AnnouncementItem[];
   lecturePlans: LecturePlanItem[];
+  roleRequests: RoleApprovalRequest[];
+
+  // Role Approval Actions (Admin)
+  approveRoleRequest: (requestId: string) => Promise<void>;
+  rejectRoleRequest: (requestId: string, reason?: string) => Promise<void>;
+  resubmitRoleRequest: () => Promise<void>;
 
   // Mutations
   addStudent: (student: Omit<Student, 'id'> & { id?: string }) => void;
@@ -197,6 +227,16 @@ interface ERPContextType {
   addAdmission: (candidate: Omit<AdmissionCandidate, 'id'> & { id?: string }) => void;
   updateAdmissionStage: (id: string, stage: AdmissionCandidate['stage']) => void;
   deleteAdmission: (id: string) => void;
+  saveAdmissionFormConfig: (config: AdmissionFormConfig) => Promise<void>;
+  clearAdmissionFormConfig: () => Promise<void>;
+  importGoogleFormSubmissions: (
+    submissions: ParsedFormSubmission[]
+  ) => Promise<{ importedCount: number; newlyImported: AdmissionCandidate[] }>;
+  onboardAndEmailRegisteredStudent: (
+    candidate: AdmissionCandidate,
+    workspaceAccessToken: string
+  ) => Promise<{ ok: boolean; alreadyExisted: boolean; emailSent: boolean; error?: string }>;
+  completeFirstLoginPasswordSetup: () => Promise<void>;
 
   addCourse: (course: Omit<AcademicCourse, 'id'> & { id?: string }) => void;
   deleteCourse: (id: string) => void;
@@ -230,6 +270,12 @@ interface ERPContextType {
   addTimetableSlot: (slot: Omit<TimetableSlot, 'id'> & { id?: string }) => void;
   updateTimetableSlot: (id: string, updates: Partial<TimetableSlot>) => void;
   deleteTimetableSlot: (id: string) => void;
+  clearFacultyTimetable: (target: {
+    facultyId?: string;
+    employeeId?: string;
+    email?: string;
+    name?: string;
+  }) => Promise<TimetableSlot[]>;
   batchSetTimetableSlots: (slots: TimetableSlot[]) => void;
 
   addExam: (exam: Omit<ExamRecord, 'id'> & { id?: string }) => void;
@@ -258,6 +304,7 @@ interface ERPContextType {
   deleteAnnouncement: (id: string) => void;
 
   addLecturePlan: (item: Omit<LecturePlanItem, 'id' | 'createdAt'> & { id?: string; createdAt?: string }) => Promise<LecturePlanItem | null>;
+  addLecturePlansBatch: (items: Array<Omit<LecturePlanItem, 'id' | 'createdAt'> & { id?: string; createdAt?: string }>) => Promise<LecturePlanItem[]>;
   updateLecturePlan: (id: string, updates: Partial<LecturePlanItem>) => Promise<void>;
   deleteLecturePlan: (id: string) => Promise<void>;
 
@@ -304,6 +351,7 @@ const STORAGE_KEYS = {
   DOCUMENTS: 'erp_documents',
   ANNOUNCEMENTS: 'erp_announcements',
   LECTURE_PLANS: 'erp_lecture_plans',
+  ADMISSION_FORM_CONFIG: 'erp_admission_form_config',
 };
 
 // Safe localStorage loader starting EMPTY by default
@@ -323,6 +371,7 @@ function loadStorage<T>(key: string, defaultValue: T): T {
 export const ROLE_ALLOWED_MODULES: Record<UserRole, ERPModuleId[]> = {
   Student: ['dashboard', 'profile', 'academics', 'lectureplan', 'timetable', 'exams', 'results', 'attendance', 'notices', 'performance', 'documents', 'userfiles', 'settings'],
   Faculty: ['dashboard', 'profile', 'students', 'academics', 'lectureplan', 'attendance', 'timetable', 'exams', 'results', 'notices', 'performance', 'library', 'documents', 'userfiles', 'settings'],
+  Director: ['dashboard', 'profile', 'students', 'faculty', 'academics', 'lectureplan', 'attendance', 'timetable', 'exams', 'results', 'notices', 'performance', 'library', 'documents', 'userfiles', 'settings'],
   Admin: [
     'dashboard',
     'profile',
@@ -387,35 +436,49 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (user) {
         try {
           const userEmail = (user.email || '').trim().toLowerCase();
-          const isDesignatedAdmin = userEmail === ADMIN_EMAIL.toLowerCase();
+          const isDesignatedAdmin = isDesignatedAdminEmail(userEmail);
 
           const userDocRef = doc(db, 'users', user.uid);
           const snap = await getDoc(userDocRef);
           if (snap.exists()) {
             const data = snap.data();
-            // Strictly enforce: only fab.gaurav007@gmail.com is allowed as Admin
+            // Strictly enforce: only designated Admin emails are allowed as Admin
             let userRole: UserRole = 'Student';
             if (isDesignatedAdmin) {
               userRole = 'Admin';
+            } else if (data.role === 'Director') {
+              userRole = 'Director';
+            } else if (data.role === 'Faculty') {
+              userRole = 'Faculty';
             } else {
-              userRole = data.role === 'Faculty' ? 'Faculty' : 'Student';
+              userRole = 'Student';
             }
 
-            // Replace demo/stock unsplash photos with sketch avatars
-            const isDemoAvatar = !data.avatar || data.avatar.includes('unsplash.com');
+            const resolvedApprovalStatus: ApprovalStatus = isDesignatedAdmin
+              ? 'approved'
+              : data.approvalStatus === 'pending' || data.approvalStatus === 'rejected' || data.approvalStatus === 'approved'
+              ? data.approvalStatus
+              : 'approved';
+            const isApprovedStaff =
+              (userRole === 'Faculty' || userRole === 'Director') &&
+              resolvedApprovalStatus === 'approved';
+
+            // Replace empty, stock unsplash, or legacy cartoon default photos with Instagram-style empty silhouette
+            const isDemoAvatar = isEmptyOrLegacyDefaultAvatar(data.avatar);
             const cleanAvatar = isDemoAvatar ? getSketchAvatar(userRole) : data.avatar;
 
-            // Silently synchronize Firestore if role or avatar needed normalization
-            if (data.role !== userRole || isDemoAvatar) {
-              setDoc(userDocRef, { role: userRole, avatar: cleanAvatar }, { merge: true }).catch((err) => {
-                console.warn('Silent role/avatar update notice:', err);
+            // Silently synchronize Firestore if avatar needed normalization (never elevate role/approval)
+            if (isDemoAvatar) {
+              setDoc(userDocRef, { avatar: cleanAvatar }, { merge: true }).catch((err) => {
+                console.warn('Silent avatar update notice:', err);
               });
             }
 
             let resolvedIdNumber = data.idNumber || data.employeeId || data.facultyId || '';
-            if (userRole === 'Faculty') {
+            if (isApprovedStaff) {
               if (!resolvedIdNumber) {
-                resolvedIdNumber = `FAC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+                const prefix = userRole === 'Director' ? 'DIR' : 'FAC';
+                resolvedIdNumber = `${prefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
                 setDoc(
                   userDocRef,
                   { idNumber: resolvedIdNumber, employeeId: resolvedIdNumber, facultyId: resolvedIdNumber },
@@ -423,23 +486,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ).catch(() => {});
               }
 
-              // Persist to faculty collection so admin and timetables/registers have guaranteed access
+              // Persist ONLY approved Faculty/Director to faculty collection
               const facRecord: FacultyMember = {
                 id: user.uid,
                 employeeId: resolvedIdNumber,
-                name: data.name || user.displayName || 'Faculty Member',
+                name: data.name || user.displayName || (userRole === 'Director' ? 'Director' : 'Faculty Member'),
                 email: data.email || user.email || '',
                 avatar: cleanAvatar,
                 department: data.department || 'Computer Science & AI',
-                designation: data.designation || 'Assistant Professor',
-                specialization: data.specialization || 'Core Academics',
+                designation:
+                  userRole === 'Director'
+                    ? 'Director'
+                    : (data.designation || 'Assistant Professor'),
+                specialization:
+                  data.specialization ||
+                  (userRole === 'Director' ? 'Academic Leadership & Governance' : 'Core Academics'),
                 coursesAssigned: data.coursesAssigned || [],
                 weeklyHours: 14,
                 publicationsCount: 0,
                 rating: 4.8,
                 status: 'Active',
                 phone: data.phone || '',
-                officeRoom: data.officeRoom || 'Room 302, Academic Block',
+                officeRoom: data.officeRoom || (userRole === 'Director' ? 'Directorate Wing' : 'Room 302, Academic Block'),
                 joinedYear: data.joinedYear || new Date().getFullYear(),
               };
               setDoc(doc(db, 'faculty', user.uid), facRecord, { merge: true }).catch(() => {});
@@ -447,33 +515,47 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 const filtered = prev.filter((f) => f.id !== user.uid && f.employeeId !== resolvedIdNumber);
                 return [facRecord, ...filtered];
               });
-            } else if (userRole === 'Admin') {
-              // Admin login: discover all registered faculties from users collection and sync them to faculty collection
+            }
+
+            if (userRole === 'Admin' || (userRole === 'Director' && resolvedApprovalStatus === 'approved')) {
+              // Admin & approved Director login: discover approved faculties from users collection
               getDocs(collection(db, 'users')).then((usersSnap) => {
                 const facList: FacultyMember[] = [];
                 usersSnap.forEach((uDoc) => {
                   const uData = uDoc.data();
-                  if (uData.role === 'Faculty') {
-                    const facId = uData.idNumber || uData.employeeId || uData.facultyId || `FAC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-                    if (!uData.idNumber) {
+                  const uApproved =
+                    !uData.approvalStatus || uData.approvalStatus === 'approved';
+                  if ((uData.role === 'Faculty' || uData.role === 'Director') && uApproved) {
+                    const prefix = uData.role === 'Director' ? 'DIR' : 'FAC';
+                    const facId =
+                      uData.idNumber ||
+                      uData.employeeId ||
+                      uData.facultyId ||
+                      `${prefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+                    if (!uData.idNumber && userRole === 'Admin') {
                       setDoc(doc(db, 'users', uDoc.id), { idNumber: facId, employeeId: facId, facultyId: facId }, { merge: true }).catch(() => {});
                     }
                     const facMember: FacultyMember = {
                       id: uDoc.id,
                       employeeId: facId,
-                      name: uData.name || 'Faculty Member',
+                      name: uData.name || (uData.role === 'Director' ? 'Director' : 'Faculty Member'),
                       email: uData.email || '',
-                      avatar: uData.avatar || getSketchAvatar('Faculty'),
+                      avatar: resolveProfileAvatar(uData.avatar),
                       department: uData.department || 'Computer Science & AI',
-                      designation: uData.designation || 'Assistant Professor',
-                      specialization: uData.specialization || 'Core Academics',
+                      designation:
+                        uData.role === 'Director'
+                          ? 'Director'
+                          : (uData.designation || 'Assistant Professor'),
+                      specialization:
+                        uData.specialization ||
+                        (uData.role === 'Director' ? 'Academic Leadership & Governance' : 'Core Academics'),
                       coursesAssigned: uData.coursesAssigned || [],
                       weeklyHours: 14,
                       publicationsCount: 0,
                       rating: 4.8,
                       status: 'Active',
                       phone: uData.phone || '',
-                      officeRoom: uData.officeRoom || 'Room 302, Academic Block',
+                      officeRoom: uData.officeRoom || (uData.role === 'Director' ? 'Directorate Wing' : 'Room 302, Academic Block'),
                       joinedYear: uData.joinedYear || new Date().getFullYear(),
                     };
                     setDoc(doc(db, 'faculty', uDoc.id), facMember, { merge: true }).catch(() => {});
@@ -487,7 +569,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     return Array.from(existingMap.values());
                   });
                 }
-              }).catch((syncErr) => console.warn('Admin faculty sync error:', syncErr));
+              }).catch((syncErr) => console.warn('Faculty sync error:', syncErr));
             }
 
             // Restore saved theme / dark mode preferences from Firestore if present
@@ -503,6 +585,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               uid: user.uid,
               name: data.name || user.displayName || 'Campus Member',
               role: userRole,
+              approvalStatus: resolvedApprovalStatus,
+              requestedRole: data.requestedRole,
+              rejectedReason: data.rejectedReason || '',
+              approvedBy: data.approvedBy || '',
+              approvedAt: data.approvedAt || '',
               email: data.email || user.email || '',
               avatar: cleanAvatar,
               department: data.department || 'Computer Science & Engineering',
@@ -518,9 +605,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               bloodGroup: data.bloodGroup || '',
               dob: data.dob || '',
               address: data.address || '',
+              city: data.city || '',
               emergencyContactName: data.emergencyContactName || '',
               emergencyContactPhone: data.emergencyContactPhone || '',
               bio: data.bio || '',
+              mustChangePassword: Boolean(data.mustChangePassword),
+              registrationSource: data.registrationSource,
+              admissionId: data.admissionId,
+              passwordChangedAt: data.passwordChangedAt,
             });
           } else {
             // Default profile from auth user
@@ -553,7 +645,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (err) {
           console.warn('Notice fetching user profile from Firestore, using auth fallback profile:', err);
           const userEmail = (user.email || '').trim().toLowerCase();
-          const isDesignatedAdmin = userEmail === ADMIN_EMAIL.toLowerCase();
+          const isDesignatedAdmin = isDesignatedAdminEmail(userEmail);
           const userRole: UserRole = isDesignatedAdmin ? 'Admin' : 'Student';
           setRoleState(userRole);
           setCustomProfile({
@@ -587,6 +679,129 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => unsubscribe();
   }, []);
+
+  // Live listener on current user's profile doc so Admin approval unlocks Director/Faculty portals immediately
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const userEmail = (firebaseUser.email || '').trim().toLowerCase();
+    const isDesignatedAdmin = isDesignatedAdminEmail(userEmail);
+    const userDocRef = doc(db, 'users', firebaseUser.uid);
+
+    const unsubUserDoc = onSnapshot(
+      userDocRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const userRole: UserRole = isDesignatedAdmin
+          ? 'Admin'
+          : data.role === 'Director'
+          ? 'Director'
+          : data.role === 'Faculty'
+          ? 'Faculty'
+          : 'Student';
+        const resolvedApprovalStatus: ApprovalStatus = isDesignatedAdmin
+          ? 'approved'
+          : data.approvalStatus === 'pending' || data.approvalStatus === 'rejected' || data.approvalStatus === 'approved'
+          ? data.approvalStatus
+          : 'approved';
+        const cleanAvatar = isEmptyOrLegacyDefaultAvatar(data.avatar)
+          ? getSketchAvatar(userRole)
+          : data.avatar;
+
+        setRoleState(userRole);
+        setCustomProfile((prev) => ({
+          ...(prev || {
+            uid: firebaseUser.uid,
+            name: firebaseUser.displayName || 'Campus Member',
+            role: userRole,
+            email: firebaseUser.email || '',
+            avatar: cleanAvatar,
+            department: 'Computer Science & Engineering',
+            campus: 'Main Tech Campus',
+            unreadNotifications: 0,
+          }),
+          uid: firebaseUser.uid,
+          name: data.name || prev?.name || firebaseUser.displayName || 'Campus Member',
+          role: userRole,
+          approvalStatus: resolvedApprovalStatus,
+          requestedRole: data.requestedRole,
+          rejectedReason: data.rejectedReason || '',
+          approvedBy: data.approvedBy || '',
+          approvedAt: data.approvedAt || '',
+          email: data.email || firebaseUser.email || '',
+          avatar: cleanAvatar,
+          department: data.department || prev?.department || 'Computer Science & Engineering',
+          campus: data.campus || prev?.campus || 'Main Tech Campus',
+          idNumber: data.idNumber || data.employeeId || data.facultyId || prev?.idNumber || '',
+          designation: data.designation || prev?.designation || '',
+          phone: data.phone || prev?.phone || '',
+          program: data.program || prev?.program || '',
+          semester: data.semester ?? prev?.semester,
+          address: data.address || prev?.address || '',
+          city: data.city || prev?.city || '',
+          mustChangePassword: Boolean(data.mustChangePassword),
+          registrationSource: data.registrationSource,
+          admissionId: data.admissionId,
+          passwordChangedAt: data.passwordChangedAt,
+        }));
+
+        // Self-healing safety net: if this account is pending approval, ensure Admin has a live notification doc
+        if (
+          !isDesignatedAdmin &&
+          resolvedApprovalStatus === 'pending' &&
+          syncedPendingNotifUidRef.current !== firebaseUser.uid
+        ) {
+          syncedPendingNotifUidRef.current = firebaseUser.uid;
+          const reqRole: RequestableUserRole =
+            data.requestedRole === 'Director' || userRole === 'Director'
+              ? 'Director'
+              : data.requestedRole === 'Faculty' || userRole === 'Faculty'
+              ? 'Faculty'
+              : 'Student';
+          const reqName = data.name || firebaseUser.displayName || reqRole;
+          const reqEmail = data.email || firebaseUser.email || '';
+          const reqDept = data.department || 'Computer Science & Engineering';
+          const reqId = data.idNumber || data.employeeId || data.facultyId || '';
+          const reqCreated = data.signupRequestAt || data.createdAt || new Date().toISOString();
+
+          setDoc(
+            doc(db, 'notifications', `role-req-${firebaseUser.uid}`),
+            {
+              id: `role-req-${firebaseUser.uid}`,
+              recipientRole: 'Admin',
+              title: `New ${reqRole} Account Request`,
+              desc: `${reqName} (${reqEmail}) requested ${reqRole} access in ${reqDept}.`,
+              time: 'Just now',
+              timestamp: Date.now(),
+              read: false,
+              type: 'role_request',
+              createdByUid: firebaseUser.uid,
+              metadata: {
+                requestUid: firebaseUser.uid,
+                requestedRole: reqRole,
+                applicantName: reqName,
+                applicantEmail: reqEmail,
+                department: reqDept,
+                designation:
+                  data.designation ||
+                  (reqRole === 'Director' ? 'Director' : reqRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
+                employeeId: reqId,
+                requestStatus: 'pending',
+                authProvider: data.authProvider === 'google' ? 'google' : 'password',
+                createdAt: reqCreated,
+              },
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+      },
+      (err) => {
+        console.warn('User profile live sync notice:', err?.message || err);
+      }
+    );
+
+    return () => unsubUserDoc();
+  }, [firebaseUser]);
 
   // Listen to User Files in Firestore
   useEffect(() => {
@@ -636,15 +851,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateUserProfile = async (updates: Partial<UserProfile>) => {
     if (!firebaseUser) return;
     const userEmail = (firebaseUser.email || '').trim().toLowerCase();
-    const isDesignatedAdmin = userEmail === ADMIN_EMAIL.toLowerCase();
+    const isDesignatedAdmin = isDesignatedAdminEmail(userEmail);
 
     // Prevent non-admin accounts from elevating their role to Admin
     if (updates.role === 'Admin' && !isDesignatedAdmin) {
       delete updates.role;
     }
 
-    // Faculty ID is permanent and immutable. Cannot be modified by anyone.
-    if (currentUser?.role === 'Faculty') {
+    // Faculty & Director ID is permanent and immutable. Cannot be modified by anyone.
+    if (currentUser?.role === 'Faculty' || currentUser?.role === 'Director') {
       delete updates.idNumber;
       delete (updates as any).employeeId;
       delete (updates as any).facultyId;
@@ -658,9 +873,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         { merge: true }
       );
 
-      // Synchronize faculty collection if user is Faculty
-      if (currentUser?.role === 'Faculty') {
-        const facId = currentUser.idNumber || currentUser.employeeId;
+      // Synchronize faculty collection if user is Faculty or Director
+      if (currentUser?.role === 'Faculty' || currentUser?.role === 'Director') {
+        const facId = currentUser.idNumber || (currentUser as any).employeeId;
         const facRef = doc(db, 'faculty', firebaseUser.uid);
         setDoc(
           facRef,
@@ -821,6 +1036,93 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [documents, setDocuments] = useState<DocumentRecord[]>(() => loadStorage<DocumentRecord[]>(STORAGE_KEYS.DOCUMENTS, []));
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(() => loadStorage<AnnouncementItem[]>(STORAGE_KEYS.ANNOUNCEMENTS, []));
   const [lecturePlans, setLecturePlans] = useState<LecturePlanItem[]>(() => loadStorage<LecturePlanItem[]>(STORAGE_KEYS.LECTURE_PLANS, []));
+  const [userDerivedRoleRequests, setUserDerivedRoleRequests] = useState<RoleApprovalRequest[]>([]);
+  const [collectionRoleRequests, setCollectionRoleRequests] = useState<RoleApprovalRequest[]>([]);
+  const [optimisticRoleRequests, setOptimisticRoleRequests] = useState<Record<string, RoleApprovalRequest>>({});
+  const [admissionFormConfig, setAdmissionFormConfig] = useState<AdmissionFormConfig | null>(() =>
+    loadStorage<AdmissionFormConfig | null>(STORAGE_KEYS.ADMISSION_FORM_CONFIG, null)
+  );
+
+  // Refs to prevent stale closures during periodic Google Form syncs
+  const admissionsRef = useRef<AdmissionCandidate[]>(admissions);
+  admissionsRef.current = admissions;
+  const admissionFormConfigRef = useRef<AdmissionFormConfig | null>(admissionFormConfig);
+  admissionFormConfigRef.current = admissionFormConfig;
+  const syncedPendingNotifUidRef = useRef<string | null>(null);
+
+  // Unified live account sign-up / role approval requests merged from /users (authoritative), /role_requests, and Admin role_request notifications
+  const roleRequests: RoleApprovalRequest[] = useMemo(() => {
+    if (role !== 'Admin') return [];
+    const byUid = new Map<string, RoleApprovalRequest>();
+
+    // 1. Lowest priority: role_request notifications fallback (guarantees visibility even if /users or /role_requests list is restricted)
+    notifications.forEach((n) => {
+      const meta = n.metadata;
+      const isRoleNotif = n.type === 'role_request' || n.id.startsWith('role-req-');
+      if (!isRoleNotif || !meta?.requestUid) return;
+      const uid = meta.requestUid;
+      const reqRole: RequestableUserRole =
+        meta.requestedRole === 'Director'
+          ? 'Director'
+          : meta.requestedRole === 'Faculty'
+          ? 'Faculty'
+          : 'Student';
+      const status: ApprovalStatus =
+        meta.requestStatus === 'approved' || meta.requestStatus === 'rejected'
+          ? meta.requestStatus
+          : 'pending';
+      byUid.set(uid, {
+        id: uid,
+        uid,
+        name: meta.applicantName || n.title || 'New Applicant',
+        email: meta.applicantEmail || '',
+        requestedRole: reqRole,
+        department: meta.department || 'Campus',
+        designation:
+          meta.designation ||
+          (reqRole === 'Director' ? 'Director' : reqRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
+        employeeId: meta.employeeId || '',
+        status,
+        authProvider: meta.authProvider,
+        createdAt: meta.createdAt || new Date(n.timestamp || Date.now()).toISOString(),
+      });
+    });
+
+    // 2. Medium priority: dedicated /role_requests collection
+    collectionRoleRequests.forEach((req) => {
+      const key = req.uid || req.id;
+      if (!key) return;
+      const prev = byUid.get(key);
+      byUid.set(key, {
+        ...(prev || {}),
+        ...req,
+        id: key,
+        uid: key,
+      });
+    });
+
+    // 3. Authoritative live source: /users collection (immediately discovers pending/rejected/approved accounts, including accounts created earlier)
+    userDerivedRoleRequests.forEach((req) => {
+      const key = req.uid || req.id;
+      if (!key) return;
+      const prev = byUid.get(key);
+      byUid.set(key, {
+        ...(prev || {}),
+        ...req,
+        id: key,
+        uid: key,
+      });
+    });
+
+    // 4. Optimistic Admin updates while Firestore write settles
+    (Object.values(optimisticRoleRequests) as RoleApprovalRequest[]).forEach((req) => {
+      byUid.set(req.uid, req);
+    });
+
+    return Array.from(byUid.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }, [role, notifications, collectionRoleRequests, userDerivedRoleRequests, optimisticRoleRequests]);
 
   // Real-time Firestore Database Synchronization:
   // Streams ALL saved documents from Firebase Firestore and always displays them across reloads & devices.
@@ -840,8 +1142,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           collRef,
           (snapshot) => {
             const loaded: T[] = [];
+            const normalizeAvatars =
+              collectionName === 'students' ||
+              collectionName === 'faculty' ||
+              collectionName === 'faculty_attendance' ||
+              collectionName === 'student_attendance';
             snapshot.forEach((d) => {
-              loaded.push({ id: d.id, ...(d.data() as Record<string, unknown>) } as T);
+              const raw = d.data() as Record<string, unknown>;
+              if (normalizeAvatars && typeof raw.avatar === 'string') {
+                raw.avatar = resolveProfileAvatar(raw.avatar);
+              } else if (normalizeAvatars && !raw.avatar && (collectionName === 'students' || collectionName === 'faculty' || collectionName === 'faculty_attendance')) {
+                raw.avatar = getSketchAvatar();
+              }
+              loaded.push({ id: d.id, ...raw } as T);
             });
             setState(loaded);
             setIsDatabaseSynced(true);
@@ -885,6 +1198,157 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubs.forEach((u) => u());
     };
   }, [firebaseUser]);
+
+  // Sync active Google Registration Form config & Account Sign-Up Approval Requests ONLY for Admin users
+  useEffect(() => {
+    if (!firebaseUser || role !== 'Admin') {
+      setUserDerivedRoleRequests([]);
+      setCollectionRoleRequests([]);
+      setOptimisticRoleRequests({});
+      return;
+    }
+
+    const unsubs: (() => void)[] = [];
+
+    try {
+      const formDocRef = doc(db, 'admission_forms', 'student_registration_form');
+      const unsubFormConfig = onSnapshot(
+        formDocRef,
+        (snap) => {
+          if (snap.exists()) {
+            const loadedConfig = { id: snap.id, ...(snap.data() as Record<string, unknown>) } as AdmissionFormConfig;
+            setAdmissionFormConfig(loadedConfig);
+          } else {
+            setAdmissionFormConfig(null);
+          }
+        },
+        (err) => {
+          console.warn('Admission form config sync notice:', err?.message || err);
+        }
+      );
+      unsubs.push(unsubFormConfig);
+    } catch (err) {
+      console.error('Failed to sync admission_forms config:', err);
+    }
+
+    // Authoritative live sync of pending, rejected, and reviewed sign-up accounts directly from /users
+    try {
+      const usersColl = collection(db, 'users');
+      const unsubUsersRequests = onSnapshot(
+        usersColl,
+        (snapshot) => {
+          const loaded: RoleApprovalRequest[] = [];
+          snapshot.forEach((d) => {
+            const u = d.data() as Record<string, unknown>;
+            const emailStr = typeof u.email === 'string' ? u.email.trim() : '';
+            if (isDesignatedAdminEmail(emailStr) || u.role === 'Admin') {
+              return;
+            }
+            const statusRaw = u.approvalStatus as string | undefined;
+            const hasApprovalHistory =
+              statusRaw === 'pending' ||
+              statusRaw === 'rejected' ||
+              (statusRaw === 'approved' &&
+                Boolean(u.requestedRole || u.approvedBy || u.approvedAt || u.signupRequestAt));
+            if (!hasApprovalHistory) return;
+
+            const roleRaw = (u.requestedRole || u.role) as string | undefined;
+            const resolvedReqRole: RequestableUserRole =
+              roleRaw === 'Director'
+                ? 'Director'
+                : roleRaw === 'Faculty'
+                ? 'Faculty'
+                : 'Student';
+            const status: ApprovalStatus =
+              statusRaw === 'rejected'
+                ? 'rejected'
+                : statusRaw === 'approved'
+                ? 'approved'
+                : 'pending';
+
+            loaded.push({
+              id: d.id,
+              uid: d.id,
+              name: (typeof u.name === 'string' && u.name.trim()) ? u.name : resolvedReqRole,
+              email: emailStr,
+              requestedRole: resolvedReqRole,
+              department:
+                typeof u.department === 'string' && u.department.trim()
+                  ? u.department
+                  : 'Computer Science & Engineering',
+              designation:
+                typeof u.designation === 'string' && u.designation.trim()
+                  ? u.designation
+                  : resolvedReqRole === 'Director'
+                  ? 'Director'
+                  : resolvedReqRole === 'Faculty'
+                  ? 'Assistant Professor'
+                  : 'Student',
+              employeeId:
+                (typeof u.idNumber === 'string' && u.idNumber) ||
+                (typeof u.employeeId === 'string' && u.employeeId) ||
+                (typeof u.facultyId === 'string' && u.facultyId) ||
+                '',
+              status,
+              authProvider: u.authProvider === 'google' ? 'google' : 'password',
+              createdAt:
+                (typeof u.signupRequestAt === 'string' && u.signupRequestAt) ||
+                (typeof u.createdAt === 'string' && u.createdAt) ||
+                (typeof u.updatedAt === 'string' && u.updatedAt) ||
+                new Date().toISOString(),
+              updatedAt: typeof u.updatedAt === 'string' ? u.updatedAt : undefined,
+              reviewedAt: typeof u.approvedAt === 'string' ? u.approvedAt : undefined,
+              reviewedBy: typeof u.approvedBy === 'string' ? u.approvedBy : undefined,
+              rejectedReason: typeof u.rejectedReason === 'string' ? u.rejectedReason : undefined,
+            });
+          });
+          setUserDerivedRoleRequests(loaded);
+          // Clear optimistic entries once Firestore reflects them
+          setOptimisticRoleRequests((prev) => {
+            if (Object.keys(prev).length === 0) return prev;
+            const next = { ...prev };
+            loaded.forEach((item) => {
+              if (next[item.uid] && next[item.uid].status === item.status) {
+                delete next[item.uid];
+              }
+            });
+            return next;
+          });
+        },
+        (err) => {
+          console.warn('Users approval requests sync notice:', err?.message || err);
+        }
+      );
+      unsubs.push(unsubUsersRequests);
+    } catch (err) {
+      console.error('Failed to sync users approval requests:', err);
+    }
+
+    // Secondary sync from /role_requests collection (merged cleanly when rules allow it)
+    try {
+      const reqColl = collection(db, 'role_requests');
+      const unsubRoleRequests = onSnapshot(
+        reqColl,
+        (snapshot) => {
+          const loaded: RoleApprovalRequest[] = [];
+          snapshot.forEach((d) => {
+            loaded.push({ id: d.id, ...(d.data() as Omit<RoleApprovalRequest, 'id'>) });
+          });
+          setCollectionRoleRequests(loaded);
+        },
+        (err) => {
+          console.warn('Role requests sync notice:', err?.message || err);
+        }
+      );
+      unsubs.push(unsubRoleRequests);
+    } catch (err) {
+      console.error('Failed to sync role_requests:', err);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [firebaseUser, role]);
 
   // Manual one-click Database Sync directly from Firebase Firestore
   const syncDatabaseNow = async () => {
@@ -964,6 +1428,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [admissions]);
 
   useEffect(() => {
+    if (admissionFormConfig) {
+      localStorage.setItem(STORAGE_KEYS.ADMISSION_FORM_CONFIG, JSON.stringify(admissionFormConfig));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.ADMISSION_FORM_CONFIG);
+    }
+  }, [admissionFormConfig]);
+
+  useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
   }, [courses]);
 
@@ -1026,7 +1498,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Set role and enforce module permissions
   const setRole = (newRole: UserRole) => {
     const userEmail = (firebaseUser?.email || currentUser.email || '').trim().toLowerCase();
-    const isDesignatedAdmin = userEmail === ADMIN_EMAIL.toLowerCase();
+    const isDesignatedAdmin = isDesignatedAdminEmail(userEmail);
     let validatedRole: UserRole = newRole;
     if (newRole === 'Admin' && !isDesignatedAdmin) {
       validatedRole = 'Student';
@@ -1149,6 +1621,712 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteAdmission = async (id: string) => {
     setAdmissions((prev) => prev.filter((c) => c.id !== id));
     await removeDoc('admissions', id);
+  };
+
+  const saveAdmissionFormConfig = async (config: AdmissionFormConfig) => {
+    const now = new Date().toISOString();
+    const safeFormId = String(config.formId || '').trim().slice(0, 200);
+    const safeTitle = String(config.title || 'Student Admission Registration Form').trim().slice(0, 200);
+    const safeResponderUri = String(
+      config.responderUri || `https://docs.google.com/forms/d/${safeFormId}/viewform`
+    )
+      .trim()
+      .slice(0, 1000);
+    const safeEditUri = String(
+      config.editUri || `https://docs.google.com/forms/d/${safeFormId}/edit`
+    )
+      .trim()
+      .slice(0, 1000);
+
+    // Strictly build only schema-allowed keys matching firestore.rules isValidAdmissionFormConfig
+    const payload: Record<string, unknown> = stripUndefinedDeep({
+      id: 'student_registration_form',
+      formId: safeFormId,
+      title: safeTitle || 'Student Admission Registration Form',
+      responderUri: safeResponderUri,
+      editUri: safeEditUri,
+      createdAt: String(config.createdAt || now).slice(0, 64),
+      updatedAt: now,
+      createdByEmail: config.createdByEmail
+        ? String(config.createdByEmail).trim().slice(0, 160)
+        : undefined,
+      createdByUid: String(firebaseUser?.uid || 'admin').slice(0, 128),
+      lastSyncedAt: config.lastSyncedAt ? String(config.lastSyncedAt).slice(0, 64) : undefined,
+      totalSyncedResponses:
+        typeof config.totalSyncedResponses === 'number' && config.totalSyncedResponses >= 0
+          ? config.totalSyncedResponses
+          : 0,
+      fieldQuestionIds:
+        config.fieldQuestionIds && typeof config.fieldQuestionIds === 'object'
+          ? config.fieldQuestionIds
+          : {},
+    });
+
+    const cleanConfig = payload as unknown as AdmissionFormConfig;
+    setAdmissionFormConfig(cleanConfig);
+    admissionFormConfigRef.current = cleanConfig;
+    await persistDoc('admission_forms', 'student_registration_form', payload);
+  };
+
+  const clearAdmissionFormConfig = async () => {
+    setAdmissionFormConfig(null);
+    admissionFormConfigRef.current = null;
+    await removeDoc('admission_forms', 'student_registration_form');
+  };
+
+  const importGoogleFormSubmissions = async (
+    submissions: ParsedFormSubmission[]
+  ): Promise<{ importedCount: number; newlyImported: AdmissionCandidate[] }> => {
+    const activeConfig = admissionFormConfigRef.current;
+
+    if (!Array.isArray(submissions) || submissions.length === 0) {
+      if (activeConfig) {
+        await saveAdmissionFormConfig({
+          ...activeConfig,
+          lastSyncedAt: new Date().toISOString(),
+          totalSyncedResponses: 0,
+        });
+      }
+      return { importedCount: 0, newlyImported: [] };
+    }
+
+    const currentAdmissions = admissionsRef.current;
+    const existingResponseIds = new Set(
+      currentAdmissions
+        .map((c) => c.googleFormResponseId)
+        .filter((id): id is string => Boolean(id))
+    );
+    const existingDocIds = new Set(currentAdmissions.map((c) => c.id));
+
+    const newSubmissions = submissions.filter((sub) => {
+      if (!sub.responseId) return false;
+      const candidateDocId = `gform-${sub.responseId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)}`;
+      return !existingResponseIds.has(sub.responseId) && !existingDocIds.has(candidateDocId);
+    });
+
+    const newlyImported: AdmissionCandidate[] = [];
+
+    for (const sub of newSubmissions) {
+      const cleanedRespId = String(sub.responseId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeDocId = `gform-${(cleanedRespId || String(Date.now())).slice(0, 80)}`;
+      const parsedDate = sub.submittedAt ? new Date(sub.submittedAt) : new Date();
+      const dateStr = Number.isNaN(parsedDate.getTime())
+        ? new Date().toISOString().split('T')[0]
+        : parsedDate.toISOString().split('T')[0];
+
+      const enrollmentNo = generateStudentEnrollmentNo(sub.responseId);
+      const safeCourse = String(sub.coursePreferred || 'General Admission').trim().slice(0, 200);
+      const derivedDept = deriveDepartmentFromCourse(safeCourse);
+      const rawEmail = String(sub.email || '').trim().toLowerCase().slice(0, 160);
+      const cleanEmail =
+        rawEmail && rawEmail !== 'not-provided@email.com' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+          ? rawEmail
+          : '';
+      const safeName = String(sub.candidateName || 'Unnamed Applicant').trim().slice(0, 150);
+
+      const newCandidate: AdmissionCandidate = stripUndefinedDeep({
+        id: safeDocId,
+        applicationNo: `GF-${new Date().getFullYear()}-${(cleanedRespId || safeDocId).slice(-5).toUpperCase()}`,
+        enrollmentNo,
+        candidateName: safeName,
+        email: cleanEmail,
+        phone: String(sub.phone || 'Not provided').trim().slice(0, 40),
+        address: String(sub.address || 'Not provided').trim().slice(0, 400),
+        city: String(sub.city || 'Not provided').trim().slice(0, 120),
+        programApplied: safeCourse,
+        department: derivedDept,
+        appliedDate: dateStr,
+        stage: 'Applied',
+        entranceScore: 0,
+        maxScore: 100,
+        category: 'General',
+        documentsVerified: false,
+        assignedCounselor: 'Google Form Intake',
+        source: 'Google Form',
+        googleFormResponseId: sub.responseId,
+        studentAccountProvisioned: false,
+        registrationEmailStatus: cleanEmail ? 'Pending' : 'Failed',
+        registrationEmailError: cleanEmail ? undefined : 'No valid email address was submitted on the form.',
+      });
+
+      newlyImported.push(newCandidate);
+      existingResponseIds.add(sub.responseId);
+      existingDocIds.add(safeDocId);
+
+      setAdmissions((prev) => [newCandidate, ...prev.filter((c) => c.id !== newCandidate.id)]);
+      await persistDoc(
+        'admissions',
+        newCandidate.id,
+        {
+          ...newCandidate,
+          createdByUid: firebaseUser?.uid || 'admin',
+        },
+        true
+      );
+    }
+
+    if (activeConfig) {
+      await saveAdmissionFormConfig({
+        ...activeConfig,
+        lastSyncedAt: new Date().toISOString(),
+        totalSyncedResponses: submissions.length,
+      });
+    }
+
+    if (newlyImported.length > 0) {
+      addNotification({
+        recipientRole: 'Admin',
+        title: `${newlyImported.length} New Google Form ${newlyImported.length === 1 ? 'Registration' : 'Registrations'}`,
+        desc:
+          newlyImported.length === 1
+            ? `${newlyImported[0].candidateName} applied for ${newlyImported[0].programApplied} via QR Registration Form.`
+            : `${newlyImported.length} new student registrations received via QR Google Form.`,
+        time: 'Just now',
+        read: false,
+        type: 'general',
+      });
+    }
+
+    return { importedCount: newlyImported.length, newlyImported };
+  };
+
+  const onboardAndEmailRegisteredStudent = async (
+    candidate: AdmissionCandidate,
+    workspaceAccessToken: string
+  ): Promise<{ ok: boolean; alreadyExisted: boolean; emailSent: boolean; error?: string }> => {
+    const cleanEmail = (candidate.email || '').trim().toLowerCase();
+    if (
+      !cleanEmail ||
+      cleanEmail === 'not-provided@email.com' ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)
+    ) {
+      const errMsg = 'Student did not provide a valid email address.';
+      setAdmissions((prev) =>
+        prev.map((c) =>
+          c.id === candidate.id
+            ? { ...c, registrationEmailStatus: 'Failed', registrationEmailError: errMsg }
+            : c
+        )
+      );
+      await persistDoc(
+        'admissions',
+        candidate.id,
+        { registrationEmailStatus: 'Failed', registrationEmailError: errMsg },
+        true
+      );
+      return { ok: false, alreadyExisted: false, emailSent: false, error: errMsg };
+    }
+
+    try {
+      // 1. Provision unique Firebase Auth login for the registered email (without signing out Admin)
+      const provision = await provisionStudentAccountFromRegistration({
+        email: cleanEmail,
+        candidateName: candidate.candidateName,
+        coursePreferred: candidate.programApplied,
+        existingEnrollmentNo: candidate.enrollmentNo,
+        responseId: candidate.googleFormResponseId || candidate.id,
+      });
+
+      const now = new Date().toISOString();
+      const studentDocId = provision.uid || candidate.studentUid || `stu-${candidate.id}`;
+      const fullAddress = [candidate.address, candidate.city]
+        .filter((part) => part && part !== 'Not provided')
+        .join(', ');
+
+      // 2. Create/update the student's User Profile (if new Auth UID was created) with mustChangePassword: true
+      if (provision.uid) {
+        const studentUserProfile = stripUndefinedDeep({
+          uid: provision.uid,
+          name: candidate.candidateName,
+          email: cleanEmail,
+          role: 'Student',
+          approvalStatus: 'approved',
+          department: provision.department,
+          program: candidate.programApplied,
+          semester: 1,
+          idNumber: provision.enrollmentNo,
+          phone: candidate.phone || '',
+          address: fullAddress || candidate.address || '',
+          city: candidate.city || '',
+          avatar: getSketchAvatar('Student'),
+          campus: 'Main Tech Campus',
+          mustChangePassword: true,
+          registrationSource: 'Google Form',
+          admissionId: candidate.id,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await persistDoc('users', provision.uid, studentUserProfile, true);
+      }
+
+      // 3. Create / sync the Student master profile in the Students directory
+      const existingStudent = students.find(
+        (s) =>
+          s.id === studentDocId ||
+          s.email.trim().toLowerCase() === cleanEmail ||
+          s.admissionId === candidate.id
+      );
+
+      if (!existingStudent) {
+        const newStudent: Student = stripUndefinedDeep({
+          id: studentDocId,
+          enrollmentNo: provision.enrollmentNo,
+          name: candidate.candidateName,
+          email: cleanEmail,
+          avatar: getSketchAvatar('Student'),
+          department: provision.department,
+          program: candidate.programApplied,
+          semester: 1,
+          section: 'A',
+          cgpa: 0,
+          attendancePct: 100,
+          feeStatus: 'Partial',
+          status: 'Active',
+          mentor: 'Admissions Office',
+          phone: candidate.phone || '',
+          address: candidate.address || '',
+          city: candidate.city || '',
+          admissionYear: new Date().getFullYear(),
+          creditsEarned: 0,
+          registrationSource: 'Google Form',
+          admissionId: candidate.id,
+        });
+        setStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)]);
+        await persistDoc(
+          'students',
+          newStudent.id,
+          {
+            ...newStudent,
+            createdByUid: firebaseUser?.uid || 'admin',
+            createdAt: now,
+          },
+          true
+        );
+      }
+
+      // Persist provisioned student link immediately BEFORE Gmail call so account link is never lost if email fails
+      const preEmailUpdates: Partial<AdmissionCandidate> = stripUndefinedDeep({
+        enrollmentNo: provision.enrollmentNo,
+        studentUid: provision.uid || candidate.studentUid,
+        studentAccountProvisioned: true,
+      });
+      setAdmissions((prev) =>
+        prev.map((c) => (c.id === candidate.id ? { ...c, ...preEmailUpdates } : c))
+      );
+      await persistDoc('admissions', candidate.id, preEmailUpdates as Record<string, unknown>, true);
+
+      // 4. Send the "Registration Successful" email containing their unique login password via Gmail
+      const portalUrl =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}${window.location.pathname}`
+          : 'https://omnicampus.edu';
+
+      await sendStudentRegistrationEmail(workspaceAccessToken, {
+        toEmail: cleanEmail,
+        studentName: candidate.candidateName,
+        enrollmentNo: provision.enrollmentNo,
+        coursePreferred: candidate.programApplied,
+        phone: candidate.phone,
+        address: candidate.address,
+        city: candidate.city,
+        tempPassword: provision.alreadyExisted ? undefined : provision.tempPassword,
+        accountAlreadyExisted: provision.alreadyExisted,
+        portalUrl,
+      });
+
+      // 5. Update the Admissions record status (NEVER store plaintext password in Firestore)
+      const admissionUpdates: Partial<AdmissionCandidate> = stripUndefinedDeep({
+        enrollmentNo: provision.enrollmentNo,
+        studentUid: provision.uid || candidate.studentUid,
+        studentAccountProvisioned: true,
+        registrationEmailStatus: 'Sent',
+        registrationEmailSentAt: now,
+        registrationEmailError: '',
+      });
+
+      setAdmissions((prev) =>
+        prev.map((c) => (c.id === candidate.id ? { ...c, ...admissionUpdates } : c))
+      );
+      await persistDoc('admissions', candidate.id, admissionUpdates as Record<string, unknown>, true);
+
+      return { ok: true, alreadyExisted: provision.alreadyExisted, emailSent: true };
+    } catch (err) {
+      let errMsg = 'Failed to provision student or send email.';
+      if (err instanceof Error) {
+        try {
+          const parsed = JSON.parse(err.message);
+          errMsg = parsed?.error || err.message;
+        } catch {
+          errMsg = err.message;
+        }
+      }
+      setAdmissions((prev) =>
+        prev.map((c) =>
+          c.id === candidate.id
+            ? { ...c, registrationEmailStatus: 'Failed', registrationEmailError: errMsg }
+            : c
+        )
+      );
+      try {
+        await persistDoc(
+          'admissions',
+          candidate.id,
+          { registrationEmailStatus: 'Failed', registrationEmailError: errMsg },
+          true
+        );
+      } catch {
+        // Non-blocking fallback
+      }
+      return { ok: false, alreadyExisted: false, emailSent: false, error: errMsg };
+    }
+  };
+
+  // Admin Account Approval Handlers for Director, Faculty, and Student Sign-Ups
+  const approveRoleRequest = async (requestId: string) => {
+    if (role !== 'Admin' || !firebaseUser) return;
+    const reqItem = roleRequests.find((r) => r.id === requestId || r.uid === requestId);
+    if (!reqItem) return;
+
+    const now = new Date().toISOString();
+    const reviewerEmail = currentUser.email || firebaseUser.email || ADMIN_EMAIL;
+    const year = new Date().getFullYear();
+    const fallbackId =
+      reqItem.employeeId ||
+      (reqItem.requestedRole === 'Director'
+        ? `DIR-${year}-${Math.floor(1000 + Math.random() * 9000)}`
+        : reqItem.requestedRole === 'Faculty'
+        ? `FAC-${year}-${Math.floor(1000 + Math.random() * 9000)}`
+        : `STU-${year}-${Math.floor(1000 + Math.random() * 9000)}`);
+
+    const updatedReq: RoleApprovalRequest = stripUndefinedDeep({
+      ...reqItem,
+      employeeId: fallbackId,
+      status: 'approved',
+      reviewedBy: reviewerEmail,
+      reviewedAt: now,
+      updatedAt: now,
+      rejectedReason: '',
+    });
+
+    setOptimisticRoleRequests((prev) => ({ ...prev, [reqItem.uid]: updatedReq }));
+
+    // 1. Authoritative update on /users/{uid} FIRST — immediately unlocks the applicant's waiting screen
+    await persistDoc(
+      'users',
+      reqItem.uid,
+      {
+        role: reqItem.requestedRole,
+        requestedRole: reqItem.requestedRole,
+        approvalStatus: 'approved',
+        approvedBy: reviewerEmail,
+        approvedAt: now,
+        rejectedReason: '',
+        idNumber: fallbackId,
+        ...(reqItem.requestedRole === 'Faculty' || reqItem.requestedRole === 'Director'
+          ? {
+              employeeId: fallbackId,
+              facultyId: fallbackId,
+              designation:
+                reqItem.requestedRole === 'Director'
+                  ? 'Director'
+                  : reqItem.designation || 'Assistant Professor',
+            }
+          : {
+              designation: 'Student',
+            }),
+        updatedAt: now,
+      },
+      true
+    );
+
+    // 2. Sync into directory collection (faculty for Director/Faculty, students for Student)
+    if (reqItem.requestedRole === 'Faculty' || reqItem.requestedRole === 'Director') {
+      const facRecord: FacultyMember = {
+        id: reqItem.uid,
+        employeeId: fallbackId,
+        name: reqItem.name,
+        email: reqItem.email,
+        avatar: getSketchAvatar(reqItem.requestedRole),
+        department: reqItem.department || 'Computer Science & Engineering',
+        designation:
+          reqItem.requestedRole === 'Director'
+            ? 'Director'
+            : ((reqItem.designation as FacultyMember['designation']) || 'Assistant Professor'),
+        specialization:
+          reqItem.requestedRole === 'Director'
+            ? 'Academic Leadership & Governance'
+            : 'Core Academics',
+        coursesAssigned: [],
+        weeklyHours: 14,
+        publicationsCount: 0,
+        rating: 4.9,
+        status: 'Active',
+        phone: '',
+        officeRoom: reqItem.requestedRole === 'Director' ? 'Directorate Wing' : 'Faculty Wing',
+        joinedYear: year,
+      };
+      setFaculty((prev) => [facRecord, ...prev.filter((f) => f.id !== facRecord.id)]);
+      await persistDoc('faculty', facRecord.id, facRecord as unknown as Record<string, unknown>, true);
+    } else if (reqItem.requestedRole === 'Student') {
+      const stuRecord: Student = {
+        id: reqItem.uid,
+        enrollmentNo: fallbackId,
+        name: reqItem.name,
+        email: reqItem.email,
+        avatar: getSketchAvatar('Student'),
+        department: reqItem.department || 'Computer Science & Engineering',
+        program: 'B.Tech',
+        semester: 1,
+        section: 'A',
+        cgpa: 0,
+        attendancePct: 100,
+        feeStatus: 'Partial',
+        status: 'Active',
+        mentor: 'Admissions Office',
+        phone: '',
+        admissionYear: year,
+        creditsEarned: 0,
+        registrationSource: 'Manual',
+      };
+      setStudents((prev) => [stuRecord, ...prev.filter((s) => s.id !== stuRecord.id)]);
+      await persistDoc('students', stuRecord.id, stuRecord as unknown as Record<string, unknown>, true);
+    }
+
+    // 3. Update the Admin role-request notification status (independent, non-blocking)
+    try {
+      await setDoc(
+        doc(db, 'notifications', `role-req-${reqItem.uid}`),
+        {
+          read: true,
+          metadata: {
+            requestUid: reqItem.uid,
+            requestedRole: reqItem.requestedRole,
+            applicantName: reqItem.name,
+            applicantEmail: reqItem.email,
+            department: reqItem.department,
+            designation: reqItem.designation,
+            employeeId: fallbackId,
+            requestStatus: 'approved',
+            createdAt: reqItem.createdAt,
+          },
+        },
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking
+    }
+
+    // 4. Mirror into /role_requests (independent, non-blocking if project rules differ)
+    try {
+      await setDoc(
+        doc(db, 'role_requests', reqItem.uid),
+        updatedReq as unknown as Record<string, unknown>,
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking
+    }
+
+    addNotification({
+      recipientRole: reqItem.requestedRole,
+      recipientId: reqItem.uid,
+      title: `${reqItem.requestedRole} Account Approved`,
+      desc: `Your ${reqItem.requestedRole} portal access has been approved by the Administrator. Welcome to OmniCampus!`,
+      time: 'Just now',
+      read: false,
+      type: 'general',
+    });
+  };
+
+  const rejectRoleRequest = async (requestId: string, reason = '') => {
+    if (role !== 'Admin' || !firebaseUser) return;
+    const reqItem = roleRequests.find((r) => r.id === requestId || r.uid === requestId);
+    if (!reqItem) return;
+
+    const now = new Date().toISOString();
+    const reviewerEmail = currentUser.email || firebaseUser.email || ADMIN_EMAIL;
+    const cleanReason =
+      reason.trim().slice(0, 500) ||
+      `Your ${reqItem.requestedRole} account request was not approved by the Administrator.`;
+
+    const updatedReq: RoleApprovalRequest = stripUndefinedDeep({
+      ...reqItem,
+      status: 'rejected',
+      reviewedBy: reviewerEmail,
+      reviewedAt: now,
+      updatedAt: now,
+      rejectedReason: cleanReason,
+    });
+
+    setOptimisticRoleRequests((prev) => ({ ...prev, [reqItem.uid]: updatedReq }));
+
+    // 1. Authoritative update on /users/{uid} FIRST
+    await persistDoc(
+      'users',
+      reqItem.uid,
+      {
+        approvalStatus: 'rejected',
+        rejectedReason: cleanReason,
+        approvedBy: reviewerEmail,
+        approvedAt: now,
+        updatedAt: now,
+      },
+      true
+    );
+
+    // 2. Update Admin role-request notification status (independent, non-blocking)
+    try {
+      await setDoc(
+        doc(db, 'notifications', `role-req-${reqItem.uid}`),
+        {
+          read: true,
+          metadata: {
+            requestUid: reqItem.uid,
+            requestedRole: reqItem.requestedRole,
+            applicantName: reqItem.name,
+            applicantEmail: reqItem.email,
+            department: reqItem.department,
+            designation: reqItem.designation,
+            employeeId: reqItem.employeeId,
+            requestStatus: 'rejected',
+            createdAt: reqItem.createdAt,
+          },
+        },
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking
+    }
+
+    // 3. Mirror into /role_requests (independent, non-blocking)
+    try {
+      await setDoc(
+        doc(db, 'role_requests', reqItem.uid),
+        updatedReq as unknown as Record<string, unknown>,
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  const resubmitRoleRequest = async () => {
+    if (!firebaseUser) return;
+    const targetRole: RequestableUserRole =
+      currentUser.requestedRole === 'Director' || currentUser.role === 'Director'
+        ? 'Director'
+        : currentUser.requestedRole === 'Faculty' || currentUser.role === 'Faculty'
+        ? 'Faculty'
+        : 'Student';
+    const now = new Date().toISOString();
+    const prefix = targetRole === 'Director' ? 'DIR' : targetRole === 'Faculty' ? 'FAC' : 'STU';
+    const staffId =
+      currentUser.idNumber ||
+      `${prefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const resolvedDesignation =
+      targetRole === 'Director'
+        ? 'Director'
+        : targetRole === 'Faculty'
+        ? currentUser.designation || 'Assistant Professor'
+        : 'Student';
+    const applicantName = currentUser.name || firebaseUser.displayName || targetRole;
+    const applicantEmail = currentUser.email || firebaseUser.email || '';
+    const applicantDept = currentUser.department || 'Computer Science & Engineering';
+
+    // 1. Update /users/{uid} FIRST
+    await persistDoc(
+      'users',
+      firebaseUser.uid,
+      {
+        role: targetRole,
+        requestedRole: targetRole,
+        approvalStatus: 'pending',
+        signupRequestAt: now,
+        rejectedReason: '',
+        updatedAt: now,
+      },
+      true
+    );
+
+    // 2. Write Admin notification with structured metadata
+    try {
+      await setDoc(
+        doc(db, 'notifications', `role-req-${firebaseUser.uid}`),
+        {
+          id: `role-req-${firebaseUser.uid}`,
+          recipientRole: 'Admin',
+          title: `${targetRole} Access Re-Requested`,
+          desc: `${applicantName} (${applicantEmail}) re-submitted a ${targetRole} portal access request.`,
+          time: 'Just now',
+          timestamp: Date.now(),
+          read: false,
+          type: 'role_request',
+          createdByUid: firebaseUser.uid,
+          metadata: {
+            requestUid: firebaseUser.uid,
+            requestedRole: targetRole,
+            applicantName,
+            applicantEmail,
+            department: applicantDept,
+            designation: resolvedDesignation,
+            employeeId: staffId,
+            requestStatus: 'pending',
+            createdAt: now,
+          },
+        },
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking
+    }
+
+    // 3. Mirror into /role_requests (non-blocking)
+    try {
+      await setDoc(
+        doc(db, 'role_requests', firebaseUser.uid),
+        {
+          id: firebaseUser.uid,
+          uid: firebaseUser.uid,
+          name: applicantName,
+          email: applicantEmail,
+          requestedRole: targetRole,
+          department: applicantDept,
+          designation: resolvedDesignation,
+          employeeId: staffId,
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  const completeFirstLoginPasswordSetup = async () => {
+    const now = new Date().toISOString();
+    setCustomProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            mustChangePassword: false,
+            passwordChangedAt: now,
+          }
+        : prev
+    );
+    if (firebaseUser) {
+      await persistDoc(
+        'users',
+        firebaseUser.uid,
+        {
+          mustChangePassword: false,
+          passwordChangedAt: now,
+          updatedAt: now,
+        },
+        true
+      );
+    }
   };
 
   // Course Actions (Saved to Cloud Firestore)
@@ -1323,6 +2501,38 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteTimetableSlot = async (id: string) => {
     setTimetableSlots((prev) => prev.filter((s) => s.id !== id));
     await removeDoc('timetable', id);
+  };
+
+  const clearFacultyTimetable = async (target: {
+    facultyId?: string;
+    employeeId?: string;
+    email?: string;
+    name?: string;
+  }): Promise<TimetableSlot[]> => {
+    const cleanFacId = (target.facultyId || '').trim().toLowerCase();
+    const cleanEmpId = (target.employeeId || '').trim().toLowerCase();
+    const cleanEmail = (target.email || '').trim().toLowerCase();
+    const cleanName = (target.name || '').trim().toLowerCase();
+
+    const matchesTarget = (slot: TimetableSlot) => {
+      const sFacId = (slot.facultyId || '').trim().toLowerCase();
+      const sEmail = (slot.facultyEmail || '').trim().toLowerCase();
+      const sInst = (slot.instructor || '').trim().toLowerCase();
+      return (
+        (Boolean(cleanEmpId) && sFacId === cleanEmpId) ||
+        (Boolean(cleanFacId) && sFacId === cleanFacId) ||
+        (Boolean(cleanEmail) && sEmail === cleanEmail) ||
+        (Boolean(cleanName) && sInst === cleanName)
+      );
+    };
+
+    const removed = timetableSlots.filter(matchesTarget);
+    if (removed.length === 0) return [];
+
+    const removedIds = new Set(removed.map((s) => s.id));
+    setTimetableSlots((prev) => prev.filter((s) => !removedIds.has(s.id)));
+    await Promise.all(removed.map((slot) => removeDoc('timetable', slot.id)));
+    return removed;
   };
 
   const updateTimetableSlot = async (id: string, updates: Partial<TimetableSlot>) => {
@@ -1520,7 +2730,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addLecturePlan = async (
     itemData: Omit<LecturePlanItem, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<LecturePlanItem | null> => {
-    if (role !== 'Faculty') return null;
+    if (role !== 'Faculty' && role !== 'Director') return null;
     if (isPastLectureDate(itemData.date)) return null;
 
     const nowIso = new Date().toISOString();
@@ -1531,6 +2741,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: itemData.date,
       timeSlot: itemData.timeSlot?.trim() || undefined,
       topicName: itemData.topicName.trim(),
+      unit: itemData.unit?.trim() || undefined,
+      program: itemData.program?.trim() || undefined,
       courseCode: itemData.courseCode?.trim() || undefined,
       courseTitle: itemData.courseTitle?.trim() || undefined,
       semester: itemData.semester,
@@ -1571,6 +2783,62 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const addLecturePlansBatch = async (
+    itemsData: Array<Omit<LecturePlanItem, 'id' | 'createdAt'> & { id?: string; createdAt?: string }>
+  ): Promise<LecturePlanItem[]> => {
+    if ((role !== 'Faculty' && role !== 'Director') || itemsData.length === 0) return [];
+    const nowIso = new Date().toISOString();
+    const baseSerial = lecturePlans.length;
+    const payloads: LecturePlanItem[] = [];
+
+    itemsData.forEach((itemData, index) => {
+      if (isPastLectureDate(itemData.date)) return;
+      const id =
+        itemData.id || `lp-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+      const newItem: LecturePlanItem = {
+        id,
+        serialNo: itemData.serialNo ?? baseSerial + index + 1,
+        date: itemData.date,
+        timeSlot: itemData.timeSlot?.trim() || undefined,
+        topicName: itemData.topicName.trim(),
+        unit: itemData.unit?.trim() || undefined,
+        program: itemData.program?.trim() || undefined,
+        courseCode: itemData.courseCode?.trim() || undefined,
+        courseTitle: itemData.courseTitle?.trim() || undefined,
+        semester: itemData.semester,
+        department: itemData.department?.trim() || currentUser.department || undefined,
+        status: itemData.status || 'pending',
+        facultyUid: itemData.facultyUid || firebaseUser?.uid || undefined,
+        facultyName: itemData.facultyName?.trim() || currentUser.name || 'Faculty Member',
+        facultyEmail: itemData.facultyEmail?.trim() || currentUser.email || undefined,
+        substituteStatus: itemData.substituteStatus || 'none',
+        createdAt: itemData.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const cleanPayload = sanitizeFirestoreDoc(
+        newItem as unknown as Record<string, unknown>
+      ) as unknown as LecturePlanItem;
+      payloads.push(cleanPayload);
+    });
+
+    if (payloads.length === 0) return [];
+
+    const newIds = new Set(payloads.map((p) => p.id));
+    setLecturePlans((prev) => [...prev.filter((p) => !newIds.has(p.id)), ...payloads]);
+
+    await Promise.all(
+      payloads.map(async (cleanPayload) => {
+        try {
+          await setDoc(doc(db, 'lecture_plans', cleanPayload.id), cleanPayload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `lecture_plans/${cleanPayload.id}`);
+        }
+      })
+    );
+
+    return payloads;
+  };
+
   const isLectureOwner = (item: LecturePlanItem): boolean => {
     const myUid = (firebaseUser?.uid || currentUser.uid || '').trim();
     const myEmail = (firebaseUser?.email || currentUser.email || '').trim().toLowerCase();
@@ -1593,7 +2861,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateLecturePlan = async (id: string, updates: Partial<LecturePlanItem>): Promise<void> => {
-    if (role !== 'Faculty') return;
+    if (role !== 'Faculty' && role !== 'Director') return;
 
     const existing = lecturePlans.find((p) => p.id === id);
     if (!existing) return;
@@ -1677,7 +2945,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteLecturePlan = async (id: string): Promise<void> => {
-    if (role !== 'Faculty') return;
+    if (role !== 'Faculty' && role !== 'Director') return;
 
     const existing = lecturePlans.find((p) => p.id === id);
     if (existing && (!isLectureOwner(existing) || isPastLectureDate(existing.date))) return;
@@ -1741,6 +3009,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         students,
         faculty,
         admissions,
+        admissionFormConfig,
         courses,
         attendanceRecords,
         facultyAttendanceRecords,
@@ -1756,6 +3025,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         documents,
         announcements,
         lecturePlans,
+        roleRequests,
+        approveRoleRequest,
+        rejectRoleRequest,
+        resubmitRoleRequest,
         addStudent,
         deleteStudent,
         updateStudent,
@@ -1765,6 +3038,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addAdmission,
         updateAdmissionStage,
         deleteAdmission,
+        saveAdmissionFormConfig,
+        clearAdmissionFormConfig,
+        importGoogleFormSubmissions,
+        onboardAndEmailRegisteredStudent,
+        completeFirstLoginPasswordSetup,
         addCourse,
         deleteCourse,
         addAttendanceRecord,
@@ -1780,6 +3058,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addTimetableSlot,
         updateTimetableSlot,
         deleteTimetableSlot,
+        clearFacultyTimetable,
         batchSetTimetableSlots,
         addExam,
         toggleExamHallTicket,
@@ -1799,6 +3078,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addAnnouncement,
         deleteAnnouncement,
         addLecturePlan,
+        addLecturePlansBatch,
         updateLecturePlan,
         deleteLecturePlan,
         clearAllData,
