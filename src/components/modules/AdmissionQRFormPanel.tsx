@@ -613,36 +613,12 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                       Active Google Form
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1 break-all">
-                    {admissionFormConfig.responderUri}
-                  </p>
-                  {admissionFormConfig.lastSyncedAt && (
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Last synced: {new Date(admissionFormConfig.lastSyncedAt).toLocaleString()}
-                      {typeof admissionFormConfig.totalSyncedResponses === 'number'
-                        ? ` · ${admissionFormConfig.totalSyncedResponses} form response${
-                            admissionFormConfig.totalSyncedResponses === 1 ? '' : 's'
-                          }`
-                        : ''}
+                  {typeof admissionFormConfig.totalSyncedResponses === 'number' && (
+                    <p className="text-xs text-slate-500 mt-1">
+                      {admissionFormConfig.totalSyncedResponses} form response
+                      {admissionFormConfig.totalSyncedResponses === 1 ? '' : 's'} synced
                     </p>
                   )}
-                </div>
-
-                {/* Included Registration Fields */}
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Included Student Registration Fields
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {REGISTRATION_FIELDS.map((field) => (
-                      <span
-                        key={field}
-                        className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200"
-                      >
-                        {field}
-                      </span>
-                    ))}
-                  </div>
                 </div>
 
                 {/* Google Sign-In prompt if access token is not yet active in this browser session */}

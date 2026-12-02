@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import {
   CalendarCheck2,
-  Users,
   GraduationCap,
   Award,
   ShieldCheck,
@@ -10,19 +9,55 @@ import {
   Plus,
   Crown,
   Activity,
+  QrCode,
+  BarChart3,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { cn } from '../../lib/utils';
-import { FacultyAttendanceRegister } from './attendance/FacultyAttendanceRegister';
-import { StudentAttendanceDashboard } from './attendance/StudentAttendanceDashboard';
-import { AttendanceAuditHistory } from './attendance/AttendanceAuditHistory';
-import { StudentMonthlyAttendanceVisualizer } from './attendance/StudentMonthlyAttendanceVisualizer';
-import { AdminAttendanceRegister } from './attendance/AdminAttendanceRegister';
-import { DirectorFacultyActivityMonitor } from './attendance/DirectorFacultyActivityMonitor';
 import { FacultyAttendanceRecord } from '../../types';
 import { AnimatedSegmentedToggle } from '../ui/AnimatedSegmentedToggle';
 import { ConfettiButton } from '../ui/ConfettiButton';
 import { RightSideModal } from '../common/RightSideModal';
+
+const FacultyAttendanceRegister = lazy(() =>
+  import('./attendance/FacultyAttendanceRegister').then((m) => ({ default: m.FacultyAttendanceRegister }))
+);
+const StudentAttendanceDashboard = lazy(() =>
+  import('./attendance/StudentAttendanceDashboard').then((m) => ({ default: m.StudentAttendanceDashboard }))
+);
+const AttendanceAuditHistory = lazy(() =>
+  import('./attendance/AttendanceAuditHistory').then((m) => ({ default: m.AttendanceAuditHistory }))
+);
+const StudentMonthlyAttendanceVisualizer = lazy(() =>
+  import('./attendance/StudentMonthlyAttendanceVisualizer').then((m) => ({
+    default: m.StudentMonthlyAttendanceVisualizer,
+  }))
+);
+const AdminAttendanceRegister = lazy(() =>
+  import('./attendance/AdminAttendanceRegister').then((m) => ({ default: m.AdminAttendanceRegister }))
+);
+const DirectorFacultyActivityMonitor = lazy(() =>
+  import('./attendance/DirectorFacultyActivityMonitor').then((m) => ({
+    default: m.DirectorFacultyActivityMonitor,
+  }))
+);
+const FacultyQRAttendancePanel = lazy(() =>
+  import('./attendance/FacultyQRAttendancePanel').then((m) => ({ default: m.FacultyQRAttendancePanel }))
+);
+const StudentQRAttendancePanel = lazy(() =>
+  import('./attendance/StudentQRAttendancePanel').then((m) => ({ default: m.StudentQRAttendancePanel }))
+);
+const DirectorQRAttendanceAnalytics = lazy(() =>
+  import('./attendance/DirectorQRAttendanceAnalytics').then((m) => ({
+    default: m.DirectorQRAttendanceAnalytics,
+  }))
+);
+
+const AttendanceTabFallback: React.FC = () => (
+  <div className="w-full min-h-[260px] rounded-2xl bg-white/70 dark:bg-[#252b35]/70 border border-slate-200 dark:border-[#373e4b] flex items-center justify-center">
+    <div className="w-7 h-7 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
+  </div>
+);
 
 export const AttendanceModule: React.FC = () => {
   const { role, currentUser, addFacultyAttendanceRecord } = useERP();
@@ -30,9 +65,10 @@ export const AttendanceModule: React.FC = () => {
   const isFacultyOrDirector = role === 'Faculty' || role === 'Director';
 
   // Active Tab:
-  // Faculty & Director default to 'register' (can also deep-link Director to 'monitor')
-  // Student defaults to 'dashboard'
-  const [activeTab, setActiveTab] = useState<'register' | 'monitor' | 'dashboard' | 'monthly' | 'history'>(() => {
+  // Faculty, Director & Student default to Smart QR Attendance ('qr') unless Director deep-linked to 'monitor'
+  const [activeTab, setActiveTab] = useState<
+    'qr' | 'qr_analytics' | 'register' | 'monitor' | 'dashboard' | 'monthly' | 'history'
+  >(() => {
     if (role === 'Director' && typeof window !== 'undefined') {
       const requested = sessionStorage.getItem('omnicampus_director_attendance_tab');
       if (requested === 'monitor') {
@@ -40,8 +76,9 @@ export const AttendanceModule: React.FC = () => {
         return 'monitor';
       }
     }
-    return role === 'Student' ? 'dashboard' : 'register';
+    return role === 'Director' ? 'qr_analytics' : 'qr';
   });
+  const [adminViewMode, setAdminViewMode] = useState<'qr_audit' | 'register_audit'>('qr_audit');
 
   useEffect(() => {
     if (role === 'Director' && typeof window !== 'undefined') {
@@ -151,9 +188,37 @@ export const AttendanceModule: React.FC = () => {
         </div>
       </div>
 
-      {/* ADMIN VIEW: ONLY 2 READ-ONLY SECTIONS (FACULTY & STUDENT ATTENDANCE) */}
+      {/* ADMIN VIEW: READ-ONLY AUDIT (SMART QR ANALYTICS & AUDIT LOG + REGISTER AUDIT) */}
       {role === 'Admin' ? (
-        <AdminAttendanceRegister />
+        <div className="space-y-4">
+          <div className="border-b border-slate-200 dark:border-[#373e4b] pb-3 flex items-center justify-between flex-wrap gap-2">
+            <AnimatedSegmentedToggle
+              value={adminViewMode}
+              onChange={(val) => setAdminViewMode(val as 'qr_audit' | 'register_audit')}
+              layoutId="admin-attendance-audit-pill"
+              size="md"
+              options={[
+                {
+                  value: 'qr_audit',
+                  label: 'Smart QR Analytics & Audit Log',
+                  icon: <QrCode className="w-3.5 h-3.5" />,
+                },
+                {
+                  value: 'register_audit',
+                  label: 'Campus Register Audit',
+                  icon: <ShieldCheck className="w-3.5 h-3.5" />,
+                },
+              ]}
+            />
+          </div>
+          <Suspense fallback={<AttendanceTabFallback />}>
+            {adminViewMode === 'qr_audit' ? (
+              <DirectorQRAttendanceAnalytics />
+            ) : (
+              <AdminAttendanceRegister />
+            )}
+          </Suspense>
+        </div>
       ) : (
         <>
           {/* 2. NAVIGATION TABS (ANIMATED SEGMENTED TOGGLE) */}
@@ -164,6 +229,20 @@ export const AttendanceModule: React.FC = () => {
               layoutId="attendance-nav-pill"
               size="md"
               options={[
+                ...(isDirector
+                  ? [
+                      {
+                        value: 'qr_analytics' as const,
+                        label: 'Institution QR Analytics',
+                        icon: <BarChart3 className="w-3.5 h-3.5" />,
+                      },
+                    ]
+                  : []),
+                {
+                  value: 'qr' as const,
+                  label: isFacultyOrDirector ? 'Live Smart QR' : 'Smart QR Attendance',
+                  icon: <QrCode className="w-3.5 h-3.5" />,
+                },
                 ...(isFacultyOrDirector
                   ? [
                       {
@@ -206,15 +285,22 @@ export const AttendanceModule: React.FC = () => {
           </div>
 
           {/* 3. ACTIVE CONTENT RENDER */}
-          {activeTab === 'register' && isFacultyOrDirector && <FacultyAttendanceRegister />}
+          <Suspense fallback={<AttendanceTabFallback />}>
+            {activeTab === 'qr_analytics' && isDirector && <DirectorQRAttendanceAnalytics />}
 
-          {activeTab === 'monitor' && isDirector && <DirectorFacultyActivityMonitor />}
+            {activeTab === 'qr' &&
+              (isFacultyOrDirector ? <FacultyQRAttendancePanel /> : <StudentQRAttendancePanel />)}
 
-          {activeTab === 'dashboard' && <StudentAttendanceDashboard />}
+            {activeTab === 'register' && isFacultyOrDirector && <FacultyAttendanceRegister />}
 
-          {activeTab === 'monthly' && <StudentMonthlyAttendanceVisualizer />}
+            {activeTab === 'monitor' && isDirector && <DirectorFacultyActivityMonitor />}
 
-          {activeTab === 'history' && <AttendanceAuditHistory />}
+            {activeTab === 'dashboard' && <StudentAttendanceDashboard />}
+
+            {activeTab === 'monthly' && <StudentMonthlyAttendanceVisualizer />}
+
+            {activeTab === 'history' && <AttendanceAuditHistory />}
+          </Suspense>
         </>
       )}
 

@@ -28,6 +28,9 @@ import {
   UserUploadedFile,
   LecturePlanItem,
   AdmissionFormConfig,
+  QRAttendanceSession,
+  QRAttendanceRecord,
+  QRAttendanceAuditLog,
 } from '../types';
 import {
   sendStudentRegistrationEmail,
@@ -209,6 +212,9 @@ interface ERPContextType {
   announcements: AnnouncementItem[];
   lecturePlans: LecturePlanItem[];
   roleRequests: RoleApprovalRequest[];
+  qrAttendanceSessions: QRAttendanceSession[];
+  qrAttendanceRecords: QRAttendanceRecord[];
+  qrAttendanceAuditLogs: QRAttendanceAuditLog[];
 
   // Role Approval Actions (Admin)
   approveRoleRequest: (requestId: string) => Promise<void>;
@@ -262,6 +268,25 @@ interface ERPContextType {
     facultyId?: string;
     venue?: string;
   }) => void;
+
+  // Smart QR Attendance (Permanent, Immutable Records & Append-Only Audit Logs)
+  saveQRAttendanceSession: (session: QRAttendanceSession) => Promise<void>;
+  commitImmutableQRAttendanceRecord: (record: QRAttendanceRecord) => Promise<void>;
+  finalizeQRAttendanceAbsents: (params: {
+    session: QRAttendanceSession;
+    absentRecords: QRAttendanceRecord[];
+    nextStatus: 'submission_closed' | 'closed';
+    closedAtMs?: number;
+  }) => Promise<void>;
+  appendQRAuditLog: (
+    log: Omit<QRAttendanceAuditLog, 'id' | 'actorUid' | 'actorRole' | 'actorName' | 'actorEmail' | 'createdAt'> & {
+      id?: string;
+      actorUid?: string;
+      actorRole?: UserRole;
+      actorName?: string;
+      actorEmail?: string;
+    }
+  ) => Promise<void>;
 
   addNotification: (notification: Omit<AppNotification, 'id' | 'timestamp'> & { id?: string; timestamp?: number }) => void;
   markNotificationAsRead: (id: string) => void;
@@ -352,6 +377,9 @@ const STORAGE_KEYS = {
   ANNOUNCEMENTS: 'erp_announcements',
   LECTURE_PLANS: 'erp_lecture_plans',
   ADMISSION_FORM_CONFIG: 'erp_admission_form_config',
+  QR_SESSIONS: 'erp_qr_attendance_sessions',
+  QR_RECORDS: 'erp_qr_attendance_records',
+  QR_AUDIT_LOGS: 'erp_qr_attendance_audit_logs',
 };
 
 // Safe localStorage loader starting EMPTY by default
@@ -1042,6 +1070,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [admissionFormConfig, setAdmissionFormConfig] = useState<AdmissionFormConfig | null>(() =>
     loadStorage<AdmissionFormConfig | null>(STORAGE_KEYS.ADMISSION_FORM_CONFIG, null)
   );
+  const [qrAttendanceSessions, setQrAttendanceSessions] = useState<QRAttendanceSession[]>(() =>
+    loadStorage<QRAttendanceSession[]>(STORAGE_KEYS.QR_SESSIONS, [])
+  );
+  const [qrAttendanceRecords, setQrAttendanceRecords] = useState<QRAttendanceRecord[]>(() =>
+    loadStorage<QRAttendanceRecord[]>(STORAGE_KEYS.QR_RECORDS, [])
+  );
+  const [qrAttendanceAuditLogs, setQrAttendanceAuditLogs] = useState<QRAttendanceAuditLog[]>(() =>
+    loadStorage<QRAttendanceAuditLog[]>(STORAGE_KEYS.QR_AUDIT_LOGS, [])
+  );
 
   // Refs to prevent stale closures during periodic Google Form syncs
   const admissionsRef = useRef<AdmissionCandidate[]>(admissions);
@@ -1147,16 +1184,104 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               collectionName === 'faculty' ||
               collectionName === 'faculty_attendance' ||
               collectionName === 'student_attendance';
-            snapshot.forEach((d) => {
-              const raw = d.data() as Record<string, unknown>;
-              if (normalizeAvatars && typeof raw.avatar === 'string') {
-                raw.avatar = resolveProfileAvatar(raw.avatar);
-              } else if (normalizeAvatars && !raw.avatar && (collectionName === 'students' || collectionName === 'faculty' || collectionName === 'faculty_attendance')) {
-                raw.avatar = getSketchAvatar();
-              }
-              loaded.push({ id: d.id, ...raw } as T);
-            });
-            setState(loaded);
+            if (collectionName === 'attendance') {
+              const regularAttendance: AttendanceRecord[] = [];
+              const loadedSessions: QRAttendanceSession[] = [];
+              const loadedAudits: QRAttendanceAuditLog[] = [];
+              snapshot.forEach((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                const kind = raw.recordKind;
+                if (kind === 'QR_SESSION' || d.id.startsWith('qrsess__')) {
+                  const logicalId =
+                    typeof raw.id === 'string' && raw.id
+                      ? raw.id
+                      : d.id.startsWith('qrsess__')
+                      ? d.id.slice(8)
+                      : d.id;
+                  loadedSessions.push({ ...raw, id: logicalId } as unknown as QRAttendanceSession);
+                } else if (kind === 'QR_AUDIT_LOG' || d.id.startsWith('qraudit__')) {
+                  const logicalId =
+                    typeof raw.id === 'string' && raw.id
+                      ? raw.id
+                      : d.id.startsWith('qraudit__')
+                      ? d.id.slice(9)
+                      : d.id;
+                  loadedAudits.push({ ...raw, id: logicalId } as unknown as QRAttendanceAuditLog);
+                } else {
+                  regularAttendance.push({ id: d.id, ...raw } as AttendanceRecord);
+                }
+              });
+              setAttendanceRecords(regularAttendance);
+              setQrAttendanceSessions(loadedSessions);
+              setQrAttendanceAuditLogs(loadedAudits);
+            } else if (collectionName === 'student_attendance') {
+              const allStudentRecords: StudentAttendanceRecord[] = [];
+              const loadedQrRecords: QRAttendanceRecord[] = [];
+              snapshot.forEach((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                if (typeof raw.avatar === 'string') {
+                  raw.avatar = resolveProfileAvatar(raw.avatar);
+                }
+                const isQrRec = raw.recordKind === 'QR_RECORD' || d.id.startsWith('qrrec__');
+                if (isQrRec) {
+                  const logicalId =
+                    typeof raw.id === 'string' && raw.id
+                      ? raw.id
+                      : d.id.startsWith('qrrec__')
+                      ? d.id.slice(7)
+                      : d.id;
+                  const qrRec = { ...raw, id: logicalId, immutable: true } as unknown as QRAttendanceRecord;
+                  loadedQrRecords.push(qrRec);
+                  allStudentRecords.push({
+                    id: d.id,
+                    studentId: qrRec.studentId,
+                    studentName: qrRec.studentName,
+                    enrollmentNo: qrRec.enrollmentNo,
+                    department: qrRec.department,
+                    semester: qrRec.semester,
+                    courseCode: qrRec.courseCode,
+                    courseTitle: qrRec.courseTitle,
+                    date: qrRec.date,
+                    timeSlot: qrRec.timeSlot,
+                    status: qrRec.status,
+                    markedBy: qrRec.markedMethod === 'QR_SCAN' ? 'Student' : 'Faculty',
+                    facultyName: qrRec.facultyName,
+                    facultyId: qrRec.facultyId,
+                    remarks:
+                      typeof raw.remarks === 'string'
+                        ? raw.remarks
+                        : qrRec.markedMethod === 'QR_SCAN'
+                        ? `Verified via Dynamic QR (${qrRec.sessionId})`
+                        : `Auto-marked Absent after 5-min QR window (${qrRec.sessionId})`,
+                    timestamp: qrRec.serverTimestampMs,
+                    source: 'QR',
+                    qrSessionId: qrRec.sessionId,
+                    immutable: true,
+                  });
+                } else {
+                  allStudentRecords.push({ id: d.id, ...raw } as StudentAttendanceRecord);
+                }
+              });
+              setStudentAttendanceRecords(allStudentRecords);
+              setQrAttendanceRecords(loadedQrRecords);
+            } else {
+              snapshot.forEach((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                if (normalizeAvatars && typeof raw.avatar === 'string') {
+                  raw.avatar = resolveProfileAvatar(raw.avatar);
+                } else if (
+                  normalizeAvatars &&
+                  !raw.avatar &&
+                  (collectionName === 'students' ||
+                    collectionName === 'faculty' ||
+                    collectionName === 'faculty_attendance')
+                ) {
+                  raw.avatar = getSketchAvatar();
+                }
+                loaded.push({ id: d.id, ...raw } as T);
+              });
+              setState(loaded);
+            }
             setIsDatabaseSynced(true);
             setLastSyncTime(new Date().toLocaleTimeString());
           },
@@ -1385,10 +1510,40 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (cName === 'students') setStudents(docs);
           else if (cName === 'faculty') setFaculty(docs);
           else if (cName === 'courses') setCourses(docs);
-          else if (cName === 'student_attendance') setStudentAttendanceRecords(docs);
-          else if (cName === 'faculty_attendance') setFacultyAttendanceRecords(docs);
-          else if (cName === 'attendance') setAttendanceRecords(docs);
-          else if (cName === 'timetable') setTimetableSlots(docs);
+          else if (cName === 'student_attendance') {
+            const qrRecs: QRAttendanceRecord[] = [];
+            const stuRecs: StudentAttendanceRecord[] = [];
+            docs.forEach((d) => {
+              if (d.recordKind === 'QR_RECORD' || String(d.id).startsWith('qrrec__')) {
+                const logicalId = String(d.id).startsWith('qrrec__') ? String(d.id).slice(7) : String(d.id);
+                qrRecs.push({ ...d, id: logicalId, immutable: true });
+                stuRecs.push({ ...d, source: 'QR', immutable: true });
+              } else {
+                stuRecs.push(d);
+              }
+            });
+            setStudentAttendanceRecords(stuRecs);
+            setQrAttendanceRecords(qrRecs);
+          } else if (cName === 'faculty_attendance') setFacultyAttendanceRecords(docs);
+          else if (cName === 'attendance') {
+            const regAtt: AttendanceRecord[] = [];
+            const qrSess: QRAttendanceSession[] = [];
+            const qrAud: QRAttendanceAuditLog[] = [];
+            docs.forEach((d) => {
+              if (d.recordKind === 'QR_SESSION' || String(d.id).startsWith('qrsess__')) {
+                const logicalId = String(d.id).startsWith('qrsess__') ? String(d.id).slice(8) : String(d.id);
+                qrSess.push({ ...d, id: logicalId });
+              } else if (d.recordKind === 'QR_AUDIT_LOG' || String(d.id).startsWith('qraudit__')) {
+                const logicalId = String(d.id).startsWith('qraudit__') ? String(d.id).slice(9) : String(d.id);
+                qrAud.push({ ...d, id: logicalId });
+              } else {
+                regAtt.push(d);
+              }
+            });
+            setAttendanceRecords(regAtt);
+            setQrAttendanceSessions(qrSess);
+            setQrAttendanceAuditLogs(qrAud);
+          } else if (cName === 'timetable') setTimetableSlots(docs);
           else if (cName === 'exams') setExams(docs);
           else if (cName === 'results') setResults(docs);
           else if (cName === 'admissions') setAdmissions(docs);
@@ -1410,90 +1565,90 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Sync to localStorage
+  // Non-blocking idle-scheduled localStorage cache sync (prevents main-thread stalls during Firestore hydration)
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ROLE, role);
+    try {
+      localStorage.setItem(STORAGE_KEYS.ROLE, role);
+    } catch {
+      // Ignore storage quota restrictions
+    }
   }, [role]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-  }, [students]);
+    const flushCache = () => {
+      const entries: Array<[string, unknown]> = [
+        [STORAGE_KEYS.STUDENTS, students],
+        [STORAGE_KEYS.FACULTY, faculty],
+        [STORAGE_KEYS.ADMISSIONS, admissions],
+        [STORAGE_KEYS.COURSES, courses],
+        [STORAGE_KEYS.ATTENDANCE, attendanceRecords],
+        [STORAGE_KEYS.FACULTY_ATTENDANCE, facultyAttendanceRecords],
+        [STORAGE_KEYS.STUDENT_ATTENDANCE, studentAttendanceRecords],
+        [STORAGE_KEYS.NOTIFICATIONS, notifications],
+        [STORAGE_KEYS.TIMETABLE, timetableSlots],
+        [STORAGE_KEYS.EXAMS, exams],
+        [STORAGE_KEYS.RESULTS, results],
+        [STORAGE_KEYS.TRANSACTIONS, transactions],
+        [STORAGE_KEYS.LIBRARY, libraryItems],
+        [STORAGE_KEYS.HOSTEL, hostelRooms],
+        [STORAGE_KEYS.EMPLOYEES, employees],
+        [STORAGE_KEYS.DOCUMENTS, documents],
+        [STORAGE_KEYS.ANNOUNCEMENTS, announcements],
+        [STORAGE_KEYS.LECTURE_PLANS, lecturePlans],
+        [STORAGE_KEYS.QR_SESSIONS, qrAttendanceSessions],
+        [STORAGE_KEYS.QR_RECORDS, qrAttendanceRecords],
+        [STORAGE_KEYS.QR_AUDIT_LOGS, qrAttendanceAuditLogs],
+      ];
+      try {
+        for (const [key, value] of entries) {
+          localStorage.setItem(key, JSON.stringify(value));
+        }
+        if (admissionFormConfig) {
+          localStorage.setItem(STORAGE_KEYS.ADMISSION_FORM_CONFIG, JSON.stringify(admissionFormConfig));
+        } else {
+          localStorage.removeItem(STORAGE_KEYS.ADMISSION_FORM_CONFIG);
+        }
+      } catch {
+        // Ignore storage quota errors gracefully
+      }
+    };
 
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.FACULTY, JSON.stringify(faculty));
-  }, [faculty]);
+    const timer = window.setTimeout(() => {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(
+          flushCache,
+          { timeout: 1500 }
+        );
+      } else {
+        flushCache();
+      }
+    }, 300);
 
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ADMISSIONS, JSON.stringify(admissions));
-  }, [admissions]);
-
-  useEffect(() => {
-    if (admissionFormConfig) {
-      localStorage.setItem(STORAGE_KEYS.ADMISSION_FORM_CONFIG, JSON.stringify(admissionFormConfig));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.ADMISSION_FORM_CONFIG);
-    }
-  }, [admissionFormConfig]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
-  }, [courses]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendanceRecords));
-  }, [attendanceRecords]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.FACULTY_ATTENDANCE, JSON.stringify(facultyAttendanceRecords));
-  }, [facultyAttendanceRecords]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.STUDENT_ATTENDANCE, JSON.stringify(studentAttendanceRecords));
-  }, [studentAttendanceRecords]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(notifications));
-  }, [notifications]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.TIMETABLE, JSON.stringify(timetableSlots));
-  }, [timetableSlots]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(exams));
-  }, [exams]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.RESULTS, JSON.stringify(results));
-  }, [results]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(transactions));
-  }, [transactions]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(libraryItems));
-  }, [libraryItems]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.HOSTEL, JSON.stringify(hostelRooms));
-  }, [hostelRooms]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(employees));
-  }, [employees]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify(documents));
-  }, [documents]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ANNOUNCEMENTS, JSON.stringify(announcements));
-  }, [announcements]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.LECTURE_PLANS, JSON.stringify(lecturePlans));
-  }, [lecturePlans]);
+    return () => window.clearTimeout(timer);
+  }, [
+    students,
+    faculty,
+    admissions,
+    admissionFormConfig,
+    courses,
+    attendanceRecords,
+    facultyAttendanceRecords,
+    studentAttendanceRecords,
+    notifications,
+    timetableSlots,
+    exams,
+    results,
+    transactions,
+    libraryItems,
+    hostelRooms,
+    employees,
+    documents,
+    announcements,
+    lecturePlans,
+    qrAttendanceSessions,
+    qrAttendanceRecords,
+    qrAttendanceAuditLogs,
+  ]);
 
   // Set role and enforce module permissions
   const setRole = (newRole: UserRole) => {
@@ -2358,6 +2513,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteAttendanceRecord = async (id: string) => {
+    if (id.startsWith('qrsess__') || id.startsWith('qraudit__')) return;
     setAttendanceRecords((prev) => prev.filter((r) => r.id !== id));
     await removeDoc('attendance', id);
   };
@@ -2386,6 +2542,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteStudentAttendanceRecord = async (id: string) => {
+    const existing = studentAttendanceRecords.find((r) => r.id === id);
+    if (existing?.immutable || id.startsWith('qrrec__') || id.startsWith('qr-')) return;
     setStudentAttendanceRecords((prev) => prev.filter((r) => r.id !== id));
     await removeDoc('student_attendance', id);
   };
@@ -2432,6 +2590,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         r.courseCode.toLowerCase() === courseCode.toLowerCase() &&
         r.date === date
     );
+
+    // Protect permanent, immutable QR attendance records from manual overwrites
+    if (existingIdx >= 0 && studentAttendanceRecords[existingIdx].immutable) {
+      return;
+    }
 
     const recordId =
       existingIdx >= 0 ? studentAttendanceRecords[existingIdx].id : `manual-stu-att-${Date.now()}-${student.id}`;
@@ -2958,6 +3121,197 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // Smart QR Attendance Persistence (Permanent, Immutable Records & Append-Only Audit Trail)
+  const appendQRAuditLog = async (
+    logInput: Omit<QRAttendanceAuditLog, 'id' | 'actorUid' | 'actorRole' | 'actorName' | 'actorEmail' | 'createdAt'> & {
+      id?: string;
+      actorUid?: string;
+      actorRole?: UserRole;
+      actorName?: string;
+      actorEmail?: string;
+    }
+  ): Promise<void> => {
+    if (!firebaseUser) return;
+    const nowIso = new Date(logInput.serverTimestampMs || Date.now()).toISOString();
+    const logId =
+      logInput.id || `QRAUD-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    const entry: QRAttendanceAuditLog = stripUndefinedDeep({
+      ...logInput,
+      id: logId,
+      actorUid: firebaseUser.uid,
+      actorRole: logInput.actorRole || role,
+      actorName: (logInput.actorName || currentUser.name || firebaseUser.email || 'User').slice(0, 150),
+      actorEmail: logInput.actorEmail || currentUser.email || firebaseUser.email || undefined,
+      courseCode: (logInput.courseCode || 'N/A').slice(0, 64),
+      courseTitle: (logInput.courseTitle || 'Lecture').slice(0, 200),
+      department: (logInput.department || 'General').slice(0, 120),
+      date: (logInput.date || new Date().toISOString().split('T')[0]).slice(0, 32),
+      details: (logInput.details || 'QR attendance event recorded.').slice(0, 600),
+      serverTimestampMs: logInput.serverTimestampMs || Date.now(),
+      createdAt: nowIso,
+    });
+
+    setQrAttendanceAuditLogs((prev) => [entry, ...prev.filter((l) => l.id !== entry.id)]);
+    try {
+      await setDoc(
+        doc(db, 'attendance', `qraudit__${entry.id}`),
+        stripUndefinedDeep({ ...entry, recordKind: 'QR_AUDIT_LOG' })
+      );
+    } catch (err) {
+      console.warn('QR audit log write notice:', err);
+    }
+  };
+
+  const saveQRAttendanceSession = async (session: QRAttendanceSession): Promise<void> => {
+    const cleanSession: QRAttendanceSession = stripUndefinedDeep({
+      ...session,
+      updatedAt: new Date().toISOString(),
+    });
+    setQrAttendanceSessions((prev) => [cleanSession, ...prev.filter((s) => s.id !== cleanSession.id)]);
+    await persistDoc(
+      'attendance',
+      `qrsess__${cleanSession.id}`,
+      { ...(cleanSession as unknown as Record<string, unknown>), recordKind: 'QR_SESSION' },
+      false
+    );
+  };
+
+  const commitImmutableQRAttendanceRecord = async (record: QRAttendanceRecord): Promise<void> => {
+    const cleanRecord: QRAttendanceRecord = stripUndefinedDeep({
+      ...record,
+      id: record.id || `${record.sessionId}__${record.studentId}`,
+      immutable: true,
+    });
+    const firestoreDocId = `qrrec__${cleanRecord.id}`;
+
+    // Strict write-once immutability check: never overwrite an existing QR attendance record
+    try {
+      const existingSnap = await getDoc(doc(db, 'student_attendance', firestoreDocId));
+      if (existingSnap.exists()) {
+        return;
+      }
+    } catch {
+      // Proceed to write attempt if read check is transiently unavailable
+    }
+
+    const remarksText =
+      cleanRecord.markedMethod === 'QR_SCAN'
+        ? `Verified via Dynamic QR (${cleanRecord.sessionId})`
+        : `Auto-marked Absent after 5-min QR window (${cleanRecord.sessionId})`;
+
+    const mirrorRecord: StudentAttendanceRecord = stripUndefinedDeep({
+      id: firestoreDocId,
+      studentId: cleanRecord.studentId,
+      studentName: cleanRecord.studentName,
+      enrollmentNo: cleanRecord.enrollmentNo,
+      department: cleanRecord.department,
+      semester: cleanRecord.semester,
+      courseCode: cleanRecord.courseCode,
+      courseTitle: cleanRecord.courseTitle,
+      date: cleanRecord.date,
+      timeSlot: cleanRecord.timeSlot,
+      status: cleanRecord.status,
+      markedBy: cleanRecord.markedMethod === 'QR_SCAN' ? 'Student' : 'Faculty',
+      facultyName: cleanRecord.facultyName,
+      facultyId: cleanRecord.facultyId,
+      remarks: remarksText,
+      timestamp: cleanRecord.serverTimestampMs,
+      source: 'QR',
+      qrSessionId: cleanRecord.sessionId,
+      immutable: true,
+    });
+
+    setQrAttendanceRecords((prev) => {
+      if (prev.some((r) => r.id === cleanRecord.id)) return prev;
+      return [cleanRecord, ...prev];
+    });
+    setStudentAttendanceRecords((prev) => {
+      if (prev.some((r) => r.id === firestoreDocId)) return prev;
+      return [mirrorRecord, ...prev];
+    });
+
+    // Write single permanent, immutable unified document into authorized student_attendance collection
+    await persistDoc(
+      'student_attendance',
+      firestoreDocId,
+      {
+        ...(cleanRecord as unknown as Record<string, unknown>),
+        recordKind: 'QR_RECORD',
+        markedBy: mirrorRecord.markedBy,
+        remarks: remarksText,
+        timestamp: cleanRecord.serverTimestampMs,
+        source: 'QR',
+        qrSessionId: cleanRecord.sessionId,
+        immutable: true,
+      },
+      false
+    );
+  };
+
+  const finalizeQRAttendanceAbsents = async (params: {
+    session: QRAttendanceSession;
+    absentRecords: QRAttendanceRecord[];
+    nextStatus: 'submission_closed' | 'closed';
+    closedAtMs?: number;
+  }): Promise<void> => {
+    const { session, absentRecords, nextStatus, closedAtMs } = params;
+
+    // 1. Commit each auto-absent immutable record (skip any already existing doc safely)
+    for (const rec of absentRecords) {
+      try {
+        await commitImmutableQRAttendanceRecord(rec);
+        await appendQRAuditLog({
+          sessionId: session.id,
+          action: 'STUDENT_AUTO_MARKED_ABSENT',
+          targetStudentId: rec.studentId,
+          targetEnrollmentNo: rec.enrollmentNo,
+          courseCode: session.courseCode,
+          courseTitle: session.courseTitle,
+          department: session.department,
+          date: session.date,
+          details: `${rec.studentName} (${rec.enrollmentNo}) auto-marked ABSENT after the 5-minute QR window expired.`,
+          serverTimestampMs: rec.serverTimestampMs,
+        });
+      } catch (err) {
+        // If student scanned in the final millisecond and doc already exists, immutability protects it
+        console.warn(`Skipped auto-absent for ${rec.enrollmentNo} (already recorded):`, err);
+      }
+    }
+
+    // 2. Update session summary & status
+    const presentTotal = qrAttendanceRecords.filter(
+      (r) => r.sessionId === session.id && r.status === 'Present'
+    ).length;
+    const absentTotal =
+      qrAttendanceRecords.filter((r) => r.sessionId === session.id && r.status === 'Absent').length +
+      absentRecords.length;
+
+    const updatedSession: QRAttendanceSession = stripUndefinedDeep({
+      ...session,
+      status: nextStatus,
+      autoAbsentsFinalized: true,
+      closedAtMs: closedAtMs ?? session.closedAtMs,
+      presentCount: Math.max(session.presentCount, presentTotal),
+      absentCount: Math.max(session.absentCount, absentTotal),
+      updatedAt: new Date().toISOString(),
+    });
+
+    await saveQRAttendanceSession(updatedSession);
+
+    if (nextStatus === 'closed') {
+      await appendQRAuditLog({
+        sessionId: session.id,
+        action: 'SESSION_CLOSED',
+        courseCode: session.courseCode,
+        courseTitle: session.courseTitle,
+        department: session.department,
+        date: session.date,
+        details: `QR attendance session closed (${updatedSession.presentCount} Present, ${updatedSession.absentCount} Absent).`,
+        serverTimestampMs: closedAtMs || Date.now(),
+      });
+    }
+  };
+
   // Clear all data
   const clearAllData = () => {
     setStudents([]);
@@ -3026,6 +3380,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         announcements,
         lecturePlans,
         roleRequests,
+        qrAttendanceSessions,
+        qrAttendanceRecords,
+        qrAttendanceAuditLogs,
         approveRoleRequest,
         rejectRoleRequest,
         resubmitRoleRequest,
@@ -3052,6 +3409,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addStudentAttendanceRecord,
         deleteStudentAttendanceRecord,
         markStudentAttendanceSingle,
+        saveQRAttendanceSession,
+        commitImmutableQRAttendanceRecord,
+        finalizeQRAttendanceAbsents,
+        appendQRAuditLog,
         addNotification,
         markNotificationAsRead,
         clearNotifications,

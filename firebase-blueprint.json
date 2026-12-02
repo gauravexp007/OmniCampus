@@ -476,6 +476,134 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "date", "topicName", "status", "facultyName", "createdAt"]
+    },
+    "QRAttendanceSession": {
+      "title": "QRAttendanceSession",
+      "description": "Live dynamic QR attendance session linked to a faculty timetable lecture",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timetableSlotId": { "type": "string" },
+        "facultyUid": { "type": "string" },
+        "facultyId": { "type": "string" },
+        "facultyName": { "type": "string" },
+        "facultyEmail": { "type": "string" },
+        "department": { "type": "string" },
+        "courseCode": { "type": "string" },
+        "courseTitle": { "type": "string" },
+        "program": { "type": "string" },
+        "semester": { "type": "number" },
+        "batch": { "type": "string" },
+        "room": { "type": "string" },
+        "day": { "type": "string" },
+        "date": { "type": "string" },
+        "scheduledTimeRange": { "type": "string" },
+        "scheduledStartTime": { "type": "string" },
+        "scheduledEndTime": { "type": "string" },
+        "openedAtMs": { "type": "number" },
+        "submissionDeadlineMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "closedAtMs": { "type": "number" },
+        "status": { "type": "string", "enum": ["accepting", "submission_closed", "closed"] },
+        "autoAbsentsFinalized": { "type": "boolean" },
+        "eligibleStudents": { "type": "array" },
+        "eligibleCount": { "type": "number" },
+        "presentCount": { "type": "number" },
+        "absentCount": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "timetableSlotId",
+        "facultyUid",
+        "facultyId",
+        "facultyName",
+        "courseCode",
+        "courseTitle",
+        "date",
+        "openedAtMs",
+        "submissionDeadlineMs",
+        "expiresAtMs",
+        "status",
+        "createdAt"
+      ]
+    },
+    "QRAttendanceRecord": {
+      "title": "QRAttendanceRecord",
+      "description": "Permanent, immutable QR-verified attendance record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "timetableSlotId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentUid": { "type": "string" },
+        "enrollmentNo": { "type": "string" },
+        "studentName": { "type": "string" },
+        "studentEmail": { "type": "string" },
+        "facultyId": { "type": "string" },
+        "facultyUid": { "type": "string" },
+        "facultyName": { "type": "string" },
+        "department": { "type": "string" },
+        "courseCode": { "type": "string" },
+        "courseTitle": { "type": "string" },
+        "lectureLabel": { "type": "string" },
+        "program": { "type": "string" },
+        "semester": { "type": "number" },
+        "batch": { "type": "string" },
+        "room": { "type": "string" },
+        "date": { "type": "string" },
+        "timeSlot": { "type": "string" },
+        "status": { "type": "string", "enum": ["Present", "Absent"] },
+        "markedMethod": { "type": "string", "enum": ["QR_SCAN", "AUTO_ABSENT_TIMEOUT"] },
+        "serverTimestampMs": { "type": "number" },
+        "markedAtIso": { "type": "string" },
+        "tokenWindowIndex": { "type": "number" },
+        "verificationSignature": { "type": "string" },
+        "immutable": { "type": "boolean" }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "studentId",
+        "enrollmentNo",
+        "studentName",
+        "facultyId",
+        "courseCode",
+        "courseTitle",
+        "date",
+        "status",
+        "markedMethod",
+        "serverTimestampMs",
+        "markedAtIso",
+        "verificationSignature",
+        "immutable"
+      ]
+    },
+    "QRAttendanceAuditLog": {
+      "title": "QRAttendanceAuditLog",
+      "description": "Append-only immutable audit log for QR attendance sessions and security events",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "action": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["Admin", "Director", "Faculty", "Student"] },
+        "actorName": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "targetStudentId": { "type": "string" },
+        "targetEnrollmentNo": { "type": "string" },
+        "courseCode": { "type": "string" },
+        "courseTitle": { "type": "string" },
+        "department": { "type": "string" },
+        "date": { "type": "string" },
+        "details": { "type": "string" },
+        "serverTimestampMs": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "sessionId", "action", "actorUid", "actorRole", "actorName", "courseCode", "date", "details", "serverTimestampMs", "createdAt"]
     }
   },
   "firestore": {
@@ -485,7 +613,7 @@
     },
     "/role_requests/{requestId}": {
       "schema": "RoleApprovalRequest",
-      "description": "Pending and reviewed Director/Faculty signup access requests for Admin approval"
+      "description": "Pending and reviewed Director/Faculty/Student signup access requests for Admin approval"
     },
     "/user_files/{fileId}": {
       "schema": "UserUploadedFile",
@@ -562,6 +690,18 @@
     "/lecture_plans/{planId}": {
       "schema": "LecturePlanItem",
       "description": "Lecture plan schedule with completion status and missed lecture reasons sent to Admin"
+    },
+    "/qr_attendance_sessions/{sessionId}": {
+      "schema": "QRAttendanceSession",
+      "description": "Dynamic QR attendance sessions opened by faculty for scheduled timetable lectures"
+    },
+    "/qr_attendance_records/{recordId}": {
+      "schema": "QRAttendanceRecord",
+      "description": "Permanent, immutable QR-verified attendance records"
+    },
+    "/qr_attendance_audit_logs/{logId}": {
+      "schema": "QRAttendanceAuditLog",
+      "description": "Immutable append-only audit logs for QR attendance activity and blocked attempts"
     }
   }
 }

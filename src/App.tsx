@@ -1,50 +1,123 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ERPModuleId, UserRole } from './types';
+import { ERPModuleId } from './types';
 import { ERPProvider, useERP } from './context/ERPContext';
 import { DashboardLayoutProvider } from './context/DashboardLayoutContext';
 import { Sidebar, navItems } from './components/layout/Sidebar';
 import { Navbar } from './components/layout/Navbar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
-import { CommandDialog } from './components/layout/CommandDialog';
-import { AICampusAssistant } from './components/ai/AICampusAssistant';
-import { OverviewDashboard } from './components/dashboard/OverviewDashboard';
 import { pageTransitionVariants } from './utils/motion';
-
-// Module Components
-import { StudentsModule } from './components/modules/StudentsModule';
-import { FacultyModule } from './components/modules/FacultyModule';
-import { AdmissionsModule } from './components/modules/AdmissionsModule';
-import { AcademicsModule } from './components/modules/AcademicsModule';
-import { LecturePlanModule } from './components/modules/LecturePlanModule';
-import { AttendanceModule } from './components/modules/AttendanceModule';
-import { TimetableModule } from './components/modules/TimetableModule';
-import { ExamsModule } from './components/modules/ExamsModule';
-import { ResultsModule } from './components/modules/ResultsModule';
-import { NoticesModule } from './components/modules/NoticesModule';
-import { StudentPerformanceAnalyticsDashboard } from './components/modules/performance/StudentPerformanceAnalyticsDashboard';
-import { FinanceModule } from './components/modules/FinanceModule';
-import { LibraryModule } from './components/modules/LibraryModule';
-import { HostelModule } from './components/modules/HostelModule';
-import { HRModule } from './components/modules/HRModule';
-import { DocumentsModule } from './components/modules/DocumentsModule';
-import { ReportsModule } from './components/modules/ReportsModule';
-import { SettingsModule } from './components/modules/SettingsModule';
-import { UserFilesModule } from './components/modules/UserFilesModule';
-import { ProfileModule } from './components/modules/ProfileModule';
-import { AuthScreen } from './components/auth/AuthScreen';
-import { PendingApprovalScreen } from './components/auth/PendingApprovalScreen';
 import { CampusSkeletonPreview } from './components/common/CampusSkeletonPreview';
-import { SetNewPasswordScreen } from './components/auth/SetNewPasswordScreen';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
 import { GradientGreyBackground } from './components/common/GradientGreyBackground';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+
+// Code-split routes, overlays & modules so initial load only fetches what the active view needs
+const OverviewDashboard = lazy(() =>
+  import('./components/dashboard/OverviewDashboard').then((m) => ({ default: m.OverviewDashboard }))
+);
+const CommandDialog = lazy(() =>
+  import('./components/layout/CommandDialog').then((m) => ({ default: m.CommandDialog }))
+);
+const AICampusAssistant = lazy(() =>
+  import('./components/ai/AICampusAssistant').then((m) => ({ default: m.AICampusAssistant }))
+);
+const AuthScreen = lazy(() =>
+  import('./components/auth/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const PendingApprovalScreen = lazy(() =>
+  import('./components/auth/PendingApprovalScreen').then((m) => ({ default: m.PendingApprovalScreen }))
+);
+const SetNewPasswordScreen = lazy(() =>
+  import('./components/auth/SetNewPasswordScreen').then((m) => ({ default: m.SetNewPasswordScreen }))
+);
+const QRStudentVerificationPage = lazy(() =>
+  import('./components/modules/attendance/QRStudentVerificationPage').then((m) => ({
+    default: m.QRStudentVerificationPage,
+  }))
+);
+
+// Lazy-loaded ERP Module Components
+const StudentsModule = lazy(() =>
+  import('./components/modules/StudentsModule').then((m) => ({ default: m.StudentsModule }))
+);
+const FacultyModule = lazy(() =>
+  import('./components/modules/FacultyModule').then((m) => ({ default: m.FacultyModule }))
+);
+const AdmissionsModule = lazy(() =>
+  import('./components/modules/AdmissionsModule').then((m) => ({ default: m.AdmissionsModule }))
+);
+const AcademicsModule = lazy(() =>
+  import('./components/modules/AcademicsModule').then((m) => ({ default: m.AcademicsModule }))
+);
+const LecturePlanModule = lazy(() =>
+  import('./components/modules/LecturePlanModule').then((m) => ({ default: m.LecturePlanModule }))
+);
+const AttendanceModule = lazy(() =>
+  import('./components/modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
+);
+const TimetableModule = lazy(() =>
+  import('./components/modules/TimetableModule').then((m) => ({ default: m.TimetableModule }))
+);
+const ExamsModule = lazy(() =>
+  import('./components/modules/ExamsModule').then((m) => ({ default: m.ExamsModule }))
+);
+const ResultsModule = lazy(() =>
+  import('./components/modules/ResultsModule').then((m) => ({ default: m.ResultsModule }))
+);
+const NoticesModule = lazy(() =>
+  import('./components/modules/NoticesModule').then((m) => ({ default: m.NoticesModule }))
+);
+const StudentPerformanceAnalyticsDashboard = lazy(() =>
+  import('./components/modules/performance/StudentPerformanceAnalyticsDashboard').then((m) => ({
+    default: m.StudentPerformanceAnalyticsDashboard,
+  }))
+);
+const FinanceModule = lazy(() =>
+  import('./components/modules/FinanceModule').then((m) => ({ default: m.FinanceModule }))
+);
+const LibraryModule = lazy(() =>
+  import('./components/modules/LibraryModule').then((m) => ({ default: m.LibraryModule }))
+);
+const HostelModule = lazy(() =>
+  import('./components/modules/HostelModule').then((m) => ({ default: m.HostelModule }))
+);
+const HRModule = lazy(() =>
+  import('./components/modules/HRModule').then((m) => ({ default: m.HRModule }))
+);
+const DocumentsModule = lazy(() =>
+  import('./components/modules/DocumentsModule').then((m) => ({ default: m.DocumentsModule }))
+);
+const ReportsModule = lazy(() =>
+  import('./components/modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const SettingsModule = lazy(() =>
+  import('./components/modules/SettingsModule').then((m) => ({ default: m.SettingsModule }))
+);
+const UserFilesModule = lazy(() =>
+  import('./components/modules/UserFilesModule').then((m) => ({ default: m.UserFilesModule }))
+);
+const ProfileModule = lazy(() =>
+  import('./components/modules/ProfileModule').then((m) => ({ default: m.ProfileModule }))
+);
+
+const ModuleChunkFallback: React.FC = () => (
+  <div className="w-full min-h-[320px] rounded-2xl bg-white/70 dark:bg-[#222832]/70 border border-slate-200/70 dark:border-slate-800/70 p-6 flex flex-col items-center justify-center gap-3 animate-pulse">
+    <div className="w-8 h-8 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
+    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Loading module…</p>
+  </div>
+);
+
+const FullScreenChunkFallback: React.FC = () => (
+  <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 dark:bg-[#111419]">
+    <div className="w-8 h-8 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
+  </div>
+);
 
 function ERPAppContent() {
   const {
     role,
     currentUser,
-    setRole,
     firebaseUser,
     isAuthLoading,
     completeFirstLoginPasswordSetup,
@@ -58,15 +131,26 @@ function ERPAppContent() {
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState(false);
   const [resetPasswordEmail, setResetPasswordEmail] = useState<string | null>(null);
   const [resetPasswordToken, setResetPasswordToken] = useState<string | null>(null);
+  const [qrAttendanceParams, setQrAttendanceParams] = useState<{
+    sessionId: string;
+    token: string;
+  } | null>(null);
   const mainViewportRef = useRef<HTMLElement>(null);
 
-  // Check URL query parameters for legitimate password reset authorization
+  // Check URL query parameters for password reset or mobile QR attendance scan redirect
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('mode') === 'resetPassword') {
+      const mode = params.get('mode');
+      if (mode === 'resetPassword') {
         setResetPasswordEmail(params.get('email') || '');
         setResetPasswordToken(params.get('token') || '');
+      } else if (mode === 'qrAttendance') {
+        const sid = (params.get('sid') || '').trim();
+        const tok = (params.get('tok') || '').trim();
+        if (sid && tok) {
+          setQrAttendanceParams({ sessionId: sid, token: tok });
+        }
       }
     }
   }, []);
@@ -88,30 +172,23 @@ function ERPAppContent() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // When role changes, ensure the user isn't stuck on a disallowed module
-  const handleRoleChange = (newRole: UserRole) => {
-    setRole(newRole);
-    const targetItem = navItems.find((item) => item.id === currentModule);
-    if (targetItem && !targetItem.roles.includes(newRole)) {
-      setCurrentModule('dashboard');
-    }
-  };
-
   // Legitimate Password Reset flow from email link
   if (resetPasswordEmail !== null) {
     return (
-      <SetNewPasswordScreen
-        email={resetPasswordEmail}
-        token={resetPasswordToken || ''}
-        onComplete={() => {
-          setResetPasswordEmail(null);
-          setResetPasswordToken(null);
-          if (typeof window !== 'undefined') {
-            const cleanUrl = window.location.origin + window.location.pathname;
-            window.history.replaceState({}, document.title, cleanUrl);
-          }
-        }}
-      />
+      <Suspense fallback={<FullScreenChunkFallback />}>
+        <SetNewPasswordScreen
+          email={resetPasswordEmail}
+          token={resetPasswordToken || ''}
+          onComplete={() => {
+            setResetPasswordEmail(null);
+            setResetPasswordToken(null);
+            if (typeof window !== 'undefined') {
+              const cleanUrl = window.location.origin + window.location.pathname;
+              window.history.replaceState({}, document.title, cleanUrl);
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -136,9 +213,24 @@ function ERPAppContent() {
     );
   }
 
-  // Gate ERP behind Firebase sign-in / sign-up
+  // Gate ERP behind Firebase sign-in / sign-up (preserve QR attendance link context during login)
   if (!firebaseUser) {
-    return <AuthScreen />;
+    return (
+      <Suspense fallback={<FullScreenChunkFallback />}>
+        {qrAttendanceParams && (
+          <div className="fixed top-3 inset-x-3 z-50 max-w-lg mx-auto rounded-xl bg-teal-50/95 dark:bg-teal-950/95 border border-teal-200 dark:border-teal-800 px-4 py-3 shadow-lg text-center">
+            <p className="text-xs font-bold text-teal-950 dark:text-teal-100">
+              Smart QR Attendance Scan Detected
+            </p>
+            <p className="text-[11px] text-teal-800 dark:text-teal-200 mt-0.5">
+              Sign in with your Student ERP account to complete lecture verification for session{' '}
+              <span className="font-mono font-semibold">{qrAttendanceParams.sessionId}</span>.
+            </p>
+          </div>
+        )}
+        <AuthScreen />
+      </Suspense>
+    );
   }
 
   // Gate pending or rejected Director / Faculty accounts until Administrator approves
@@ -147,38 +239,62 @@ function ERPAppContent() {
     (currentUser.approvalStatus === 'pending' || currentUser.approvalStatus === 'rejected')
   ) {
     return (
-      <PendingApprovalScreen
-        user={currentUser}
-        onSignOut={() => {
-          void logout();
-        }}
-        onReapply={resubmitRoleRequest}
-      />
+      <Suspense fallback={<FullScreenChunkFallback />}>
+        <PendingApprovalScreen
+          user={currentUser}
+          onSignOut={() => {
+            void logout();
+          }}
+          onReapply={resubmitRoleRequest}
+        />
+      </Suspense>
     );
   }
 
   // First-time student login after Google Form registration: show auto-created profile & set personal password
   if (currentUser.mustChangePassword) {
     return (
-      <SetNewPasswordScreen
-        mode="firstLogin"
-        email={currentUser.email}
-        studentProfile={{
-          name: currentUser.name,
-          email: currentUser.email,
-          enrollmentNo: currentUser.idNumber,
-          program: currentUser.program,
-          phone: currentUser.phone,
-          city: currentUser.city,
-          address: currentUser.address,
-        }}
-        onComplete={async () => {
-          await completeFirstLoginPasswordSetup();
-        }}
-        onSignOut={() => {
-          void logout();
-        }}
-      />
+      <Suspense fallback={<FullScreenChunkFallback />}>
+        <SetNewPasswordScreen
+          mode="firstLogin"
+          email={currentUser.email}
+          studentProfile={{
+            name: currentUser.name,
+            email: currentUser.email,
+            enrollmentNo: currentUser.idNumber,
+            program: currentUser.program,
+            phone: currentUser.phone,
+            city: currentUser.city,
+            address: currentUser.address,
+          }}
+          onComplete={async () => {
+            await completeFirstLoginPasswordSetup();
+          }}
+          onSignOut={() => {
+            void logout();
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  // Dedicated mobile-responsive Student QR Attendance verification view when opened via Camera / Google Lens
+  if (qrAttendanceParams) {
+    return (
+      <Suspense fallback={<FullScreenChunkFallback />}>
+        <QRStudentVerificationPage
+          sessionId={qrAttendanceParams.sessionId}
+          token={qrAttendanceParams.token}
+          onExitToDashboard={() => {
+            setQrAttendanceParams(null);
+            setCurrentModule('attendance');
+            if (typeof window !== 'undefined') {
+              const cleanUrl = window.location.origin + window.location.pathname;
+              window.history.replaceState({}, document.title, cleanUrl);
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -295,7 +411,9 @@ function ERPAppContent() {
                 exit="exit"
                 className="w-full"
               >
-                {renderModuleContent()}
+                <Suspense fallback={<ModuleChunkFallback />}>
+                  {renderModuleContent()}
+                </Suspense>
               </motion.div>
             </AnimatePresence>
           </div>
@@ -309,18 +427,26 @@ function ERPAppContent() {
         />
       </div>
 
-      {/* Global Command Palette Dialog (Cmd/Ctrl + K) */}
-      <CommandDialog
-        isOpen={isCommandOpen}
-        onClose={() => setIsCommandOpen(false)}
-        onSelectModule={(mod) => setCurrentModule(mod)}
-      />
+      {/* Global Command Palette Dialog (Cmd/Ctrl + K) — loaded on demand */}
+      {isCommandOpen && (
+        <Suspense fallback={null}>
+          <CommandDialog
+            isOpen={isCommandOpen}
+            onClose={() => setIsCommandOpen(false)}
+            onSelectModule={(mod) => setCurrentModule(mod)}
+          />
+        </Suspense>
+      )}
 
-      {/* AI Campus Assistant Drawer */}
-      <AICampusAssistant
-        isOpen={isAiDrawerOpen}
-        onClose={() => setIsAiDrawerOpen(false)}
-      />
+      {/* AI Campus Assistant Drawer — loaded on demand */}
+      {isAiDrawerOpen && (
+        <Suspense fallback={null}>
+          <AICampusAssistant
+            isOpen={isAiDrawerOpen}
+            onClose={() => setIsAiDrawerOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

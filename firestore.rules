@@ -266,10 +266,13 @@ service cloud.firestore {
       allow create, update, delete: if isAuthenticated();
     }
 
-    // Student Attendance Collection
+    // Student Attendance Collection (QR attendance records marked immutable are strictly non-editable & non-deletable)
     match /student_attendance/{recordId} {
       allow read: if isAuthenticated();
-      allow create, update, delete: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update, delete: if isAuthenticated()
+        && !recordId.matches('^qrrec__.*')
+        && !('immutable' in resource.data && resource.data.immutable == true);
     }
 
     // Faculty Attendance Collection
@@ -278,10 +281,15 @@ service cloud.firestore {
       allow create, update, delete: if isAuthenticated();
     }
 
-    // Attendance Collection
+    // Attendance Collection (QR audit logs are append-only; QR sessions are non-deletable)
     match /attendance/{recordId} {
       allow read: if isAuthenticated();
-      allow create, update, delete: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated()
+        && !recordId.matches('^qraudit__.*');
+      allow delete: if isAuthenticated()
+        && !recordId.matches('^qraudit__.*')
+        && !recordId.matches('^qrsess__.*');
     }
 
     // Timetable Slots Collection
@@ -407,6 +415,160 @@ service cloud.firestore {
       allow delete: if isFaculty()
         && isValidId(planId)
         && isLecturePlanOwner(resource.data);
+    }
+
+    function isValidQrAttendanceSession(data) {
+      return data.keys().hasAll([
+          'id',
+          'timetableSlotId',
+          'facultyUid',
+          'facultyId',
+          'facultyName',
+          'courseCode',
+          'courseTitle',
+          'date',
+          'openedAtMs',
+          'submissionDeadlineMs',
+          'expiresAtMs',
+          'status',
+          'createdAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.timetableSlotId is string && data.timetableSlotId.size() > 0 && data.timetableSlotId.size() <= 128
+        && data.facultyUid is string && data.facultyUid.size() > 0 && data.facultyUid.size() <= 128
+        && data.facultyId is string && data.facultyId.size() > 0 && data.facultyId.size() <= 128
+        && data.facultyName is string && data.facultyName.size() > 0 && data.facultyName.size() <= 150
+        && data.courseCode is string && data.courseCode.size() > 0 && data.courseCode.size() <= 64
+        && data.courseTitle is string && data.courseTitle.size() > 0 && data.courseTitle.size() <= 200
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 32
+        && data.openedAtMs is number
+        && data.submissionDeadlineMs is number
+        && data.expiresAtMs is number
+        && data.status in ['accepting', 'submission_closed', 'closed']
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    function isValidQrAttendanceRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'sessionId',
+          'studentId',
+          'enrollmentNo',
+          'studentName',
+          'facultyId',
+          'courseCode',
+          'courseTitle',
+          'date',
+          'status',
+          'markedMethod',
+          'serverTimestampMs',
+          'markedAtIso',
+          'verificationSignature',
+          'immutable'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 200
+        && data.sessionId is string && data.sessionId.size() > 0 && data.sessionId.size() <= 128
+        && data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 128
+        && data.enrollmentNo is string && data.enrollmentNo.size() > 0 && data.enrollmentNo.size() <= 64
+        && data.studentName is string && data.studentName.size() > 0 && data.studentName.size() <= 150
+        && data.facultyId is string && data.facultyId.size() > 0 && data.facultyId.size() <= 128
+        && data.courseCode is string && data.courseCode.size() > 0 && data.courseCode.size() <= 64
+        && data.courseTitle is string && data.courseTitle.size() > 0 && data.courseTitle.size() <= 200
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 32
+        && data.status in ['Present', 'Absent']
+        && data.markedMethod in ['QR_SCAN', 'AUTO_ABSENT_TIMEOUT']
+        && data.serverTimestampMs is number
+        && data.markedAtIso is string && data.markedAtIso.size() > 0 && data.markedAtIso.size() <= 64
+        && data.verificationSignature is string && data.verificationSignature.size() >= 16 && data.verificationSignature.size() <= 256
+        && data.immutable == true;
+    }
+
+    function isValidQrAuditLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'sessionId',
+          'action',
+          'actorUid',
+          'actorRole',
+          'actorName',
+          'courseCode',
+          'date',
+          'details',
+          'serverTimestampMs',
+          'createdAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 160
+        && data.sessionId is string && data.sessionId.size() > 0 && data.sessionId.size() <= 128
+        && data.action in [
+          'SESSION_CREATED',
+          'STUDENT_MARKED_PRESENT',
+          'STUDENT_AUTO_MARKED_ABSENT',
+          'DUPLICATE_SCAN_BLOCKED',
+          'INVALID_OR_EXPIRED_TOKEN_BLOCKED',
+          'DEADLINE_EXPIRED_BLOCKED',
+          'UNAUTHORIZED_ATTEMPT_BLOCKED',
+          'SESSION_CLOSED'
+        ]
+        && data.actorUid is string && data.actorUid == request.auth.uid
+        && data.actorRole in ['Admin', 'Director', 'Faculty', 'Student']
+        && data.actorName is string && data.actorName.size() > 0 && data.actorName.size() <= 150
+        && data.courseCode is string && data.courseCode.size() > 0 && data.courseCode.size() <= 64
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 32
+        && data.details is string && data.details.size() > 0 && data.details.size() <= 600
+        && data.serverTimestampMs is number
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    // QR Attendance Sessions (Created & finalized only by Faculty/Director/Admin; read by authenticated ERP users)
+    match /qr_attendance_sessions/{sessionId} {
+      allow read: if isAuthenticated();
+      allow create: if (isFaculty() || isAdmin())
+        && isValidId(sessionId)
+        && isValidQrAttendanceSession(request.resource.data)
+        && request.resource.data.id == sessionId
+        && (isAdmin() || request.resource.data.facultyUid == request.auth.uid);
+      allow update: if (isFaculty() || isAdmin())
+        && isValidId(sessionId)
+        && isValidQrAttendanceSession(request.resource.data)
+        && request.resource.data.id == sessionId
+        && request.resource.data.facultyUid == resource.data.facultyUid
+        && request.resource.data.openedAtMs == resource.data.openedAtMs
+        && request.resource.data.submissionDeadlineMs == resource.data.submissionDeadlineMs
+        && (isAdmin() || resource.data.facultyUid == request.auth.uid);
+      allow delete: if false;
+    }
+
+    // Permanent, Immutable QR Attendance Records (Strictly non-editable & non-deletable after submission)
+    match /qr_attendance_records/{recordId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && isValidId(recordId)
+        && isValidQrAttendanceRecord(request.resource.data)
+        && request.resource.data.id == recordId
+        && (
+          (
+            request.resource.data.status == 'Present'
+            && request.resource.data.markedMethod == 'QR_SCAN'
+            && ('studentUid' in request.resource.data)
+            && request.resource.data.studentUid == request.auth.uid
+          )
+          || (
+            (isFaculty() || isAdmin())
+            && request.resource.data.status == 'Absent'
+            && request.resource.data.markedMethod == 'AUTO_ABSENT_TIMEOUT'
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // Immutable Append-Only Audit Logs for QR Attendance
+    match /qr_attendance_audit_logs/{logId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && isValidId(logId)
+        && isValidQrAuditLog(request.resource.data)
+        && request.resource.data.id == logId;
+      allow update, delete: if false;
     }
 
     // System Credentials Collection (Protected Database Storage)

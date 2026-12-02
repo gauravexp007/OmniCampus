@@ -269,6 +269,111 @@ export interface StudentAttendanceRecord {
   facultyId?: string;
   remarks?: string;
   timestamp?: number;
+  source?: 'Manual' | 'QR';
+  qrSessionId?: string;
+  immutable?: boolean;
+}
+
+export interface QREligibleStudentSnapshot {
+  studentId: string;
+  enrollmentNo: string;
+  studentName: string;
+  email: string;
+  department: string;
+  program?: string;
+  semester?: number;
+  section?: string;
+}
+
+export interface QRAttendanceSession {
+  id: string;
+  timetableSlotId: string;
+  facultyUid: string;
+  facultyId: string;
+  facultyName: string;
+  facultyEmail: string;
+  department: string;
+  courseCode: string;
+  courseTitle: string;
+  program?: string;
+  semester?: number;
+  batch: string;
+  room: string;
+  day: string;
+  date: string; // YYYY-MM-DD
+  scheduledTimeRange: string;
+  scheduledStartTime: string; // HH:mm
+  scheduledEndTime: string; // HH:mm
+  openedAtMs: number;
+  submissionDeadlineMs: number; // openedAtMs + 5 min
+  expiresAtMs: number; // openedAtMs + 10 min
+  closedAtMs?: number;
+  status: 'accepting' | 'submission_closed' | 'closed';
+  autoAbsentsFinalized: boolean;
+  eligibleStudents: QREligibleStudentSnapshot[];
+  eligibleCount: number;
+  presentCount: number;
+  absentCount: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface QRAttendanceRecord {
+  id: string; // Deterministic: `${sessionId}__${studentId}`
+  sessionId: string;
+  timetableSlotId: string;
+  studentId: string;
+  studentUid?: string;
+  enrollmentNo: string;
+  studentName: string;
+  studentEmail: string;
+  facultyId: string;
+  facultyUid: string;
+  facultyName: string;
+  department: string;
+  courseCode: string;
+  courseTitle: string;
+  lectureLabel: string;
+  program?: string;
+  semester?: number;
+  batch: string;
+  room: string;
+  date: string;
+  timeSlot: string;
+  status: 'Present' | 'Absent';
+  markedMethod: 'QR_SCAN' | 'AUTO_ABSENT_TIMEOUT';
+  serverTimestampMs: number;
+  markedAtIso: string;
+  tokenWindowIndex?: number;
+  verificationSignature: string;
+  immutable: true;
+}
+
+export interface QRAttendanceAuditLog {
+  id: string;
+  sessionId: string;
+  action:
+    | 'SESSION_CREATED'
+    | 'STUDENT_MARKED_PRESENT'
+    | 'STUDENT_AUTO_MARKED_ABSENT'
+    | 'DUPLICATE_SCAN_BLOCKED'
+    | 'INVALID_OR_EXPIRED_TOKEN_BLOCKED'
+    | 'DEADLINE_EXPIRED_BLOCKED'
+    | 'UNAUTHORIZED_ATTEMPT_BLOCKED'
+    | 'SESSION_CLOSED';
+  actorUid: string;
+  actorRole: UserRole;
+  actorName: string;
+  actorEmail?: string;
+  targetStudentId?: string;
+  targetEnrollmentNo?: string;
+  courseCode: string;
+  courseTitle: string;
+  department: string;
+  date: string;
+  details: string;
+  serverTimestampMs: number;
+  createdAt: string;
 }
 
 export interface AppNotification {
@@ -312,6 +417,7 @@ export interface TimetableSlot {
   facultyEmail?: string;
   room: string;
   batch: string;
+  department?: string;
   program?: string;
   semester?: number;
   type: 'Lecture' | 'Lab' | 'Tutorial' | 'Seminar' | 'Break';
