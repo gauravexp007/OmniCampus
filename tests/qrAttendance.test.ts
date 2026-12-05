@@ -5,6 +5,9 @@ import {
   QR_SUBMISSION_WINDOW_MINUTES,
   QR_MAX_SESSION_MINUTES,
   QR_ROTATION_SECONDS,
+  OMNICAMPUS_ATTENDANCE_PATH,
+  resolvePublicQROrigin,
+  extractQRScanParamsFromLocation,
   parseWallClockToMinutes,
   formatMinutesTo12h,
   parseSlotTimeRange,
@@ -192,9 +195,42 @@ describe('formatCountdown, buildStudentQRScanUrl, and escapeCsvCell', () => {
     assert.equal(formatCountdown(3661), '01:01:01');
   });
 
-  it('builds URL-encoded scan query links safely in headless environments', () => {
-    const url = buildStudentQRScanUrl('sess 1/a', 'tok+123=xyz');
-    assert.equal(url, '?mode=qrAttendance&sid=sess%201%2Fa&tok=tok%2B123%3Dxyz');
+  it('builds OmniCampus attendance scan links and rewrites private ais-dev origins to public ais-pre origins', () => {
+    const headlessUrl = buildStudentQRScanUrl('sess 1/a', 'tok+123=xyz');
+    assert.equal(
+      headlessUrl,
+      `${OMNICAMPUS_ATTENDANCE_PATH}?mode=qrAttendance&sid=sess+1%2Fa&tok=tok%2B123%3Dxyz`
+    );
+
+    const rewritten = resolvePublicQROrigin(
+      'https://ais-dev-abc123.asia-southeast1.run.app'
+    );
+    assert.equal(rewritten, 'https://ais-pre-abc123.asia-southeast1.run.app');
+
+    const customDomain = resolvePublicQROrigin(
+      'https://ais-dev-abc123.asia-southeast1.run.app',
+      'https://portal.omnicampus.edu/'
+    );
+    assert.equal(customDomain, 'https://portal.omnicampus.edu');
+
+    const fullUrl = buildStudentQRScanUrl(
+      'QRS-1234',
+      'v1.100.abcdef123456.0123456789abcdef01234567',
+      'https://ais-dev-abc123.asia-southeast1.run.app'
+    );
+    assert.equal(
+      fullUrl,
+      'https://ais-pre-abc123.asia-southeast1.run.app/omnicampus/attendance?mode=qrAttendance&sid=QRS-1234&tok=v1.100.abcdef123456.0123456789abcdef01234567'
+    );
+
+    const parsed = extractQRScanParamsFromLocation(
+      '?sid=QRS-1234&tok=v1.100.abcdef123456.0123456789abcdef01234567',
+      '/omnicampus/attendance'
+    );
+    assert.deepEqual(parsed, {
+      sessionId: 'QRS-1234',
+      token: 'v1.100.abcdef123456.0123456789abcdef01234567',
+    });
   });
 
   it('prevents CSV formula injection and escapes commas and quotes per RFC 4180', () => {

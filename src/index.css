@@ -735,13 +735,46 @@ button.bg-slate-900:not(.no-theme-btn):hover {
   box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--brand-ring);
 }
 
-/* 5. Shimmer Skeleton Sweep Animation (UI UX Pro Max sine.inOut gradient sweep) */
+/* 5. Smooth 5-Second Flow-In & Flow-Out Skeleton Loader Animations */
 @keyframes uupm-skeleton-sweep {
   0% {
     background-position: -200% 0;
   }
   100% {
     background-position: 200% 0;
+  }
+}
+
+@keyframes skeleton-flow-wave {
+  0% {
+    transform: translate3d(-115%, 0, 0);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.95;
+  }
+  50% {
+    transform: translate3d(0%, 0, 0);
+    opacity: 1;
+  }
+  82% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(115%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes skeleton-flow-breathe {
+  0% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.62;
   }
 }
 
@@ -753,7 +786,52 @@ button.bg-slate-900:not(.no-theme-btn):hover {
     rgba(241, 245, 249, 1) 100%
   );
   background-size: 200% 100%;
-  animation: uupm-skeleton-sweep 1.4s cubic-bezier(0.42, 0, 0.58, 1) infinite;
+  animation: uupm-skeleton-sweep 5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.skeleton-flow-bar {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(203, 213, 225, 0.62);
+  will-change: opacity;
+  animation: skeleton-flow-breathe 5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.skeleton-flow-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.62) 45%,
+    rgba(255, 255, 255, 0.78) 50%,
+    rgba(255, 255, 255, 0.62) 55%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: skeleton-flow-wave 5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  animation-delay: inherit;
+}
+
+.dark .skeleton-flow-bar {
+  background-color: rgba(85, 102, 109, 0.48);
+}
+
+.dark .skeleton-flow-bar::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(163, 247, 191, 0.14) 44%,
+    rgba(41, 161, 156, 0.28) 50%,
+    rgba(163, 247, 191, 0.14) 56%,
+    transparent 100%
+  );
+}
+
+.skeleton-flow-breathe {
+  will-change: opacity;
+  animation: skeleton-flow-breathe 5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
 }
 
 /* 6. Subtle Ripple Highlight on Click */
@@ -798,8 +876,13 @@ button.bg-slate-900:not(.no-theme-btn):hover {
   .clickable-card:active {
     transform: none !important;
   }
-  .skeleton-shimmer {
+  .skeleton-shimmer,
+  .skeleton-flow-bar,
+  .skeleton-flow-bar::after,
+  .skeleton-flow-breathe {
     animation: none !important;
+  }
+  .skeleton-shimmer {
     background: #f1f5f9 !important;
   }
 }

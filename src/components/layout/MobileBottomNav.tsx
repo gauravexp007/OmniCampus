@@ -18,6 +18,7 @@ import { ERPModuleId } from '../../types';
 import { useERP } from '../../context/ERPContext';
 import { cn } from '../../lib/utils';
 import { modalBackdropVariants, mobileSheetVariants } from '../../utils/motion';
+import { prefetchModule } from '../../utils/moduleLoader';
 
 interface MobileBottomNavProps {
   currentModule: ERPModuleId;
@@ -27,7 +28,7 @@ interface MobileBottomNavProps {
 
 type ActiveSheet = 'none' | 'academics' | 'exams';
 
-export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
+export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
   currentModule,
   onSelectModule,
 }) => {
@@ -51,9 +52,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       setActiveSheet('none');
       onSelectModule('profile');
     } else if (target === 'academics') {
-      setActiveSheet(activeSheet === 'academics' ? 'none' : 'academics');
+      const next = activeSheet === 'academics' ? 'none' : 'academics';
+      setActiveSheet(next);
+      if (next === 'academics') {
+        prefetchModule('academics');
+        prefetchModule('timetable');
+        prefetchModule('attendance');
+      }
     } else if (target === 'exams') {
-      setActiveSheet(activeSheet === 'exams' ? 'none' : 'exams');
+      const next = activeSheet === 'exams' ? 'none' : 'exams';
+      setActiveSheet(next);
+      if (next === 'exams') {
+        prefetchModule('exams');
+        prefetchModule('results');
+      }
     }
   };
 
@@ -400,10 +412,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           <span className="text-[10px] mt-1 tracking-tight truncate">Exams</span>
         </button>
 
-        {/* 4. Documents Button */}
+      {/* 4. Documents Button */}
         <button
           id="mobile-nav-documents"
           onClick={() => handleNavClick('documents')}
+          onMouseEnter={() => prefetchModule('documents')}
+          onTouchStart={() => prefetchModule('documents')}
           className={cn(
             'btn-press flex flex-col items-center justify-center py-1 px-2 rounded-xl transition-all relative flex-1 min-w-0',
             isDocumentsActive ? 'text-brand font-bold' : 'text-slate-500 hover:text-slate-800'
@@ -422,6 +436,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         <button
           id="mobile-nav-profile"
           onClick={() => handleNavClick('profile')}
+          onMouseEnter={() => prefetchModule('profile')}
+          onTouchStart={() => prefetchModule('profile')}
           className={cn(
             'btn-press flex flex-col items-center justify-center py-1 px-2 rounded-xl transition-all relative flex-1 min-w-0',
             isProfileActive ? 'text-brand font-bold' : 'text-slate-500 hover:text-slate-800'
@@ -445,4 +461,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       </nav>
     </>
   );
-};
+});
+
+MobileBottomNav.displayName = 'MobileBottomNav';

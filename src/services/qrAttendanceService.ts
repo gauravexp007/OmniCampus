@@ -1,4 +1,4 @@
-import { auth } from '../lib/firebase';
+import { auth, waitForAuthReady } from '../lib/firebase';
 import {
   QRAttendanceRecord,
   QRAttendanceSession,
@@ -11,6 +11,9 @@ import {
   QR_SUBMISSION_WINDOW_MINUTES,
   QR_MAX_SESSION_MINUTES,
   QR_ROTATION_SECONDS,
+  OMNICAMPUS_ATTENDANCE_PATH,
+  resolvePublicQROrigin,
+  extractQRScanParamsFromLocation,
   parseWallClockToMinutes,
   formatMinutesTo12h,
   parseSlotTimeRange,
@@ -28,6 +31,9 @@ export {
   QR_SUBMISSION_WINDOW_MINUTES,
   QR_MAX_SESSION_MINUTES,
   QR_ROTATION_SECONDS,
+  OMNICAMPUS_ATTENDANCE_PATH,
+  resolvePublicQROrigin,
+  extractQRScanParamsFromLocation,
   parseWallClockToMinutes,
   formatMinutesTo12h,
   parseSlotTimeRange,
@@ -40,16 +46,30 @@ export {
   type LectureQREligibility,
 };
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+async function getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  await waitForAuthReady(3000);
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Please sign in to your OmniCampus ERP account first.');
   }
-  const idToken = await user.getIdToken();
+  const idToken = await user.getIdToken(forceRefresh);
   return {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${idToken}`,
+    'X-Firebase-Id-Token': idToken,
   };
+}
+
+async function fetchWithFreshFirebaseToken(
+  url: string,
+  initFactory: (headers: Record<string, string>) => RequestInit
+): Promise<Response> {
+  const headers = await getAuthHeaders(false);
+  let resp = await fetch(url, initFactory(headers));
+  if (resp.status === 401 && auth.currentUser) {
+    const freshHeaders = await getAuthHeaders(true);
+    resp = await fetch(url, initFactory(freshHeaders));
+  }
+  return resp;
 }
 
 export async function syncServerTimeOffset(): Promise<{ serverOffsetMs: number; serverTimeMs: number }> {
@@ -67,11 +87,10 @@ export async function syncServerTimeOffset(): Promise<{ serverOffsetMs: number; 
   };
 }
 
-
-
 export interface CreateQRSessionResponse {
   reused: boolean;
   session: QRAttendanceSession;
+  verifiedRecords?: QRAttendanceRecord[];
   token: string;
   windowIndex: number;
   tokenExpiresAtMs: number;
@@ -112,33 +131,35 @@ export async function createQRSessionAPI(params: {
   facultyEmail: string;
   department: string;
   eligibleStudents: QREligibleStudentSnapshot[];
+  demoMode?: boolean;
 }): Promise<CreateQRSessionResponse> {
-  const headers = await getAuthHeaders();
   const parsed = parseSlotTimeRange(params.slot);
+  const bodyStr = JSON.stringify({
+    timetableSlotId: params.slot.id,
+    facultyId: params.facultyId,
+    facultyName: params.facultyName,
+    facultyEmail: params.facultyEmail,
+    department: params.slot.department || params.department || 'General',
+    courseCode: params.slot.courseCode,
+    courseTitle: params.slot.courseTitle,
+    program: params.slot.program,
+    semester: params.slot.semester,
+    batch: params.slot.batch || 'General',
+    room: params.slot.room || 'TBA',
+    day: params.slot.day,
+    scheduledTimeRange: parsed.displayRange,
+    scheduledStartTime: parsed.startTime,
+    scheduledEndTime: parsed.endTime,
+    tzOffsetMinutes: new Date().getTimezoneOffset(),
+    eligibleStudents: params.eligibleStudents,
+    demoMode: Boolean(params.demoMode),
+  });
 
-  const resp = await fetch('/api/qr-attendance/session/create', {
+  const resp = await fetchWithFreshFirebaseToken('/api/qr-attendance/session/create', (headers) => ({
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      timetableSlotId: params.slot.id,
-      facultyId: params.facultyId,
-      facultyName: params.facultyName,
-      facultyEmail: params.facultyEmail,
-      department: params.slot.department || params.department || 'General',
-      courseCode: params.slot.courseCode,
-      courseTitle: params.slot.courseTitle,
-      program: params.slot.program,
-      semester: params.slot.semester,
-      batch: params.slot.batch || 'General',
-      room: params.slot.room || 'TBA',
-      day: params.slot.day,
-      scheduledTimeRange: parsed.displayRange,
-      scheduledStartTime: parsed.startTime,
-      scheduledEndTime: parsed.endTime,
-      tzOffsetMinutes: new Date().getTimezoneOffset(),
-      eligibleStudents: params.eligibleStudents,
-    }),
-  });
+    body: bodyStr,
+  }));
 
   return parseJsonOrThrow<CreateQRSessionResponse>(resp);
 }
@@ -155,16 +176,17 @@ export interface RotateQRTokenResponse {
   absentCount: number;
   eligibleCount: number;
   autoAbsentsFinalized: boolean;
+  verifiedRecords?: QRAttendanceRecord[];
   serverNowMs: number;
 }
 
 export async function fetchRotatingQRTokenAPI(sessionId: string): Promise<RotateQRTokenResponse> {
-  const headers = await getAuthHeaders();
-  const resp = await fetch('/api/qr-attendance/session/token', {
+  const bodyStr = JSON.stringify({ sessionId });
+  const resp = await fetchWithFreshFirebaseToken('/api/qr-attendance/session/token', (headers) => ({
     method: 'POST',
     headers,
-    body: JSON.stringify({ sessionId }),
-  });
+    body: bodyStr,
+  }));
   return parseJsonOrThrow<RotateQRTokenResponse>(resp);
 }
 
@@ -200,10 +222,8 @@ export interface QRSessionStatusResponse {
 }
 
 export async function fetchQRSessionStatusAPI(sessionId: string): Promise<QRSessionStatusResponse> {
-  const headers = await getAuthHeaders();
   const resp = await fetch(`/api/qr-attendance/session/${encodeURIComponent(sessionId)}/status`, {
     method: 'GET',
-    headers,
     cache: 'no-store',
   });
   return parseJsonOrThrow<QRSessionStatusResponse>(resp);
@@ -245,18 +265,39 @@ export interface VerifyStudentQRResponse {
 export async function verifyStudentQRAttendanceAPI(params: {
   sessionId: string;
   token: string;
-  studentId: string;
+  studentId?: string;
   enrollmentNo: string;
   studentName: string;
-  department: string;
-  role: string;
+  studentEmail?: string;
+  department?: string;
+  deviceId?: string;
 }): Promise<VerifyStudentQRResponse> {
-  const headers = await getAuthHeaders();
-  const resp = await fetch('/api/qr-attendance/session/verify', {
+  const bodyStr = JSON.stringify(params);
+  const resp = await fetchWithFreshFirebaseToken('/api/qr-attendance/session/verify', (headers) => ({
     method: 'POST',
     headers,
-    body: JSON.stringify(params),
-  });
+    body: bodyStr,
+  }));
+  return parseJsonOrThrow<VerifyStudentQRResponse>(resp);
+}
+
+export async function verifyStudentQRFirestoreSessionAPI(params: {
+  sessionId: string;
+  token: string;
+  session: QRAttendanceSession;
+  studentId?: string;
+  enrollmentNo: string;
+  studentName: string;
+  studentEmail?: string;
+  department?: string;
+  deviceId?: string;
+}): Promise<VerifyStudentQRResponse> {
+  const bodyStr = JSON.stringify(params);
+  const resp = await fetchWithFreshFirebaseToken('/api/qr-attendance/session/verify-firestore', (headers) => ({
+    method: 'POST',
+    headers,
+    body: bodyStr,
+  }));
   return parseJsonOrThrow<VerifyStudentQRResponse>(resp);
 }
 
@@ -276,6 +317,7 @@ export interface CloseQRSessionResponse {
   status: 'accepting' | 'submission_closed' | 'closed';
   serverTimestampMs: number;
   closedAtMs?: number;
+  verifiedRecords?: QRAttendanceRecord[];
   absentReceipts: AbsentReceipt[];
 }
 
@@ -285,12 +327,12 @@ export async function closeOrFinalizeQRSessionAPI(params: {
   alreadyRecordedStudentIds: string[];
   fallbackEligibleStudents?: QREligibleStudentSnapshot[];
 }): Promise<CloseQRSessionResponse> {
-  const headers = await getAuthHeaders();
-  const resp = await fetch('/api/qr-attendance/session/close', {
+  const bodyStr = JSON.stringify(params);
+  const resp = await fetchWithFreshFirebaseToken('/api/qr-attendance/session/close', (headers) => ({
     method: 'POST',
     headers,
-    body: JSON.stringify(params),
-  });
+    body: bodyStr,
+  }));
   return parseJsonOrThrow<CloseQRSessionResponse>(resp);
 }
 

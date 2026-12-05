@@ -225,17 +225,85 @@ export function matchEligibleStudentsForSlot(
   }));
 }
 
-export function buildStudentQRScanUrl(sessionId: string, token: string): string {
-  if (typeof window === 'undefined') {
-    return `?mode=qrAttendance&sid=${encodeURIComponent(sessionId)}&tok=${encodeURIComponent(token)}`;
+export const OMNICAMPUS_ATTENDANCE_PATH = '/omnicampus/attendance';
+
+/**
+ * Resolves a publicly reachable origin for student QR code scans so phones and other
+ * browsers never hit the private developer-only `ais-dev-*` proxy ("Request denied").
+ * Supports a custom OmniCampus domain via VITE_PUBLIC_APP_URL when configured.
+ */
+export function resolvePublicQROrigin(
+  currentOrigin?: string,
+  configuredPublicUrl?: string
+): string {
+  const custom = (configuredPublicUrl || '').trim().replace(/\/+$/, '');
+  if (custom && /^https?:\/\/[^/\s]+/i.test(custom)) {
+    try {
+      return new URL(custom).origin;
+    } catch {
+      // Fall through to currentOrigin resolution
+    }
   }
-  const base = `${window.location.origin}${window.location.pathname}`;
+
+  const rawOrigin = (currentOrigin || '').trim().replace(/\/+$/, '');
+  if (!rawOrigin) return '';
+
+  try {
+    const parsed = new URL(rawOrigin);
+    if (/^ais-dev-/i.test(parsed.hostname)) {
+      parsed.hostname = parsed.hostname.replace(/^ais-dev-/i, 'ais-pre-');
+    }
+    return parsed.origin;
+  } catch {
+    return rawOrigin;
+  }
+}
+
+export function buildStudentQRScanUrl(
+  sessionId: string,
+  token: string,
+  overrideOrigin?: string
+): string {
   const params = new URLSearchParams({
     mode: 'qrAttendance',
     sid: sessionId,
     tok: token,
   });
-  return `${base}?${params.toString()}`;
+
+  const configuredPublicUrl =
+    typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_APP_URL;
+
+  const runtimeOrigin =
+    overrideOrigin !== undefined
+      ? overrideOrigin
+      : typeof window !== 'undefined'
+      ? window.location.origin
+      : '';
+
+  const publicOrigin = resolvePublicQROrigin(runtimeOrigin, configuredPublicUrl);
+  if (!publicOrigin) {
+    return `${OMNICAMPUS_ATTENDANCE_PATH}?${params.toString()}`;
+  }
+
+  return `${publicOrigin}${OMNICAMPUS_ATTENDANCE_PATH}?${params.toString()}`;
+}
+
+export function extractQRScanParamsFromLocation(
+  search: string,
+  pathname = ''
+): { sessionId: string; token: string } | null {
+  const params = new URLSearchParams(search || '');
+  const sid = (params.get('sid') || '').trim();
+  const tok = (params.get('tok') || '').trim();
+  const isAttendanceMode =
+    params.get('mode') === 'qrAttendance' ||
+    pathname.toLowerCase().includes('/omnicampus/attendance');
+
+  if (isAttendanceMode && sid && tok) {
+    return { sessionId: sid, token: tok };
+  }
+  return null;
 }
 
 export function formatCountdown(totalSeconds: number): string {

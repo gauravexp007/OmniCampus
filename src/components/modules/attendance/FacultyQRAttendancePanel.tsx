@@ -68,6 +68,7 @@ export const FacultyQRAttendancePanel: React.FC = () => {
     qrAttendanceRecords,
     qrAttendanceAuditLogs,
     saveQRAttendanceSession,
+    commitImmutableQRAttendanceRecord,
     finalizeQRAttendanceAbsents,
     appendQRAuditLog,
   } = useERP();
@@ -82,6 +83,8 @@ export const FacultyQRAttendancePanel: React.FC = () => {
   const [tokenWindowIndex, setTokenWindowIndex] = useState<number>(0);
   const [tokenExpiresAtMs, setTokenExpiresAtMs] = useState<number>(0);
   const [startingSlotId, setStartingSlotId] = useState<string | null>(null);
+  const [showDemoPicker, setShowDemoPicker] = useState(false);
+  const [selectedDemoSlotId, setSelectedDemoSlotId] = useState<string>('INSTANT_DEMO');
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
@@ -94,8 +97,44 @@ export const FacultyQRAttendancePanel: React.FC = () => {
 
   const autoCloseTriggeredRef = useRef<string | null>(null);
   const autoOpenedSlotsRef = useRef<Set<string>>(new Set());
+  const syncedServerRecordIdsRef = useRef<Set<string>>(new Set());
   const qrRecordsRef = useRef<QRAttendanceRecord[]>(qrAttendanceRecords);
   qrRecordsRef.current = qrAttendanceRecords;
+
+  // Persist any newly server-verified student scans (including no-login guest scans) into Firestore
+  const syncServerVerifiedRecords = useCallback(
+    async (records?: QRAttendanceRecord[]) => {
+      if (!Array.isArray(records) || records.length === 0) return;
+      for (const rec of records) {
+        if (!rec?.id) continue;
+        const alreadyInLocal = qrRecordsRef.current.some((existing) => existing.id === rec.id);
+        if (alreadyInLocal || syncedServerRecordIdsRef.current.has(rec.id)) {
+          syncedServerRecordIdsRef.current.add(rec.id);
+          continue;
+        }
+        syncedServerRecordIdsRef.current.add(rec.id);
+        try {
+          await commitImmutableQRAttendanceRecord(rec);
+          await appendQRAuditLog({
+            sessionId: rec.sessionId,
+            action: 'STUDENT_MARKED_PRESENT',
+            targetStudentId: rec.studentId,
+            targetEnrollmentNo: rec.enrollmentNo,
+            courseCode: rec.courseCode,
+            courseTitle: rec.courseTitle,
+            department: rec.department,
+            date: rec.date,
+            details: `${rec.studentName} (${rec.enrollmentNo}) verified dynamic QR token and marked PRESENT.`,
+            serverTimestampMs: rec.serverTimestampMs,
+          });
+        } catch {
+          // Allow retry on next poll if transient Firestore error occurred
+          syncedServerRecordIdsRef.current.delete(rec.id);
+        }
+      }
+    },
+    [commitImmutableQRAttendanceRecord, appendQRAuditLog]
+  );
 
   // Synchronize authoritative server clock on mount & every 60 seconds
   useEffect(() => {
@@ -238,6 +277,11 @@ export const FacultyQRAttendancePanel: React.FC = () => {
           fallbackEligibleStudents: session.eligibleStudents,
         });
 
+        // Commit any final-second server-verified Present records before finalizing Absents
+        if (resp.verifiedRecords && resp.verifiedRecords.length > 0) {
+          await syncServerVerifiedRecords(resp.verifiedRecords);
+        }
+
         const absentRecords: QRAttendanceRecord[] = resp.absentReceipts.map((receipt) => ({
           id: receipt.recordId,
           sessionId: session.id,
@@ -294,10 +338,10 @@ export const FacultyQRAttendancePanel: React.FC = () => {
         setFinalizing(false);
       }
     },
-    [finalizing, finalizeQRAttendanceAbsents]
+    [finalizing, finalizeQRAttendanceAbsents, syncServerVerifiedRecords]
   );
 
-  // Automatic 5-second dynamic token rotation while active session is open
+  // Automatic 5-second dynamic token rotation + live sync of guest student QR scans while session is open
   useEffect(() => {
     if (!activeSession || activeSession.status === 'closed') return;
     let cancelled = false;
@@ -309,6 +353,9 @@ export const FacultyQRAttendancePanel: React.FC = () => {
         setCurrentToken(res.token);
         setTokenWindowIndex(res.windowIndex);
         setTokenExpiresAtMs(res.tokenExpiresAtMs);
+        if (res.verifiedRecords && res.verifiedRecords.length > 0) {
+          void syncServerVerifiedRecords(res.verifiedRecords);
+        }
       } catch (err) {
         if (cancelled) return;
         const apiErr = err as QRApiError;
@@ -326,7 +373,7 @@ export const FacultyQRAttendancePanel: React.FC = () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [activeSession?.id, activeSession?.status]);
+  }, [activeSession?.id, activeSession?.status, syncServerVerifiedRecords]);
 
   // Watch 10-minute window expiration from lecture start to immediately close QR & mark remaining students ABSENT
   useEffect(() => {
@@ -341,9 +388,9 @@ export const FacultyQRAttendancePanel: React.FC = () => {
     }
   }, [activeSession, nowMs, runFinalizeOrClose]);
 
-  // Start / Resume Live Dynamic QR Session
-  const handleStartQRSession = useCallback(async (slot: TimetableSlot) => {
-    setStartingSlotId(slot.id);
+  // Start / Resume Live Dynamic QR Session (supports demoMode for checking any timeslot, valid 10 min from click)
+  const handleStartQRSession = useCallback(async (slot: TimetableSlot, demoMode = false) => {
+    setStartingSlotId(demoMode ? `demo-${slot.id}` : slot.id);
     setSessionError(null);
     try {
       const eligibleStudents = matchEligibleStudentsForSlot(slot, students);
@@ -354,9 +401,13 @@ export const FacultyQRAttendancePanel: React.FC = () => {
         facultyEmail: resolvedFacultyEmail,
         department: slot.department || currentUser.department || 'General',
         eligibleStudents,
+        demoMode,
       });
 
       await saveQRAttendanceSession(res.session);
+      if (res.verifiedRecords && res.verifiedRecords.length > 0) {
+        void syncServerVerifiedRecords(res.verifiedRecords);
+      }
       if (!res.reused) {
         await appendQRAuditLog({
           sessionId: res.session.id,
@@ -365,7 +416,9 @@ export const FacultyQRAttendancePanel: React.FC = () => {
           courseTitle: res.session.courseTitle,
           department: res.session.department,
           date: res.session.date,
-          details: `Dynamic 5-sec QR attendance opened at lecture start for ${res.session.courseCode} (${res.session.eligibleCount} eligible students, 10-minute window).`,
+          details: demoMode
+            ? `Demo QR attendance opened for checking ${res.session.courseCode} (valid strictly 10 minutes from generation).`
+            : `Dynamic 5-sec QR attendance opened at lecture start for ${res.session.courseCode} (${res.session.eligibleCount} eligible students, 10-minute window).`,
           serverTimestampMs: res.serverNowMs,
         });
       }
@@ -376,6 +429,9 @@ export const FacultyQRAttendancePanel: React.FC = () => {
       setCurrentToken(res.token);
       setTokenWindowIndex(res.windowIndex);
       setTokenExpiresAtMs(res.tokenExpiresAtMs);
+      if (demoMode) {
+        setShowDemoPicker(false);
+      }
     } catch (err) {
       const apiErr = err as QRApiError;
       setSessionError(apiErr?.message || 'Unable to generate QR code for this lecture.');
@@ -390,6 +446,68 @@ export const FacultyQRAttendancePanel: React.FC = () => {
     currentUser.department,
     saveQRAttendanceSession,
     appendQRAuditLog,
+    syncServerVerifiedRecords,
+  ]);
+
+  const handleGenerateSelectedDemoQR = useCallback(() => {
+    const pickedSlot =
+      selectedDemoSlotId !== 'INSTANT_DEMO'
+        ? assignedLectures.find((s) => s.id === selectedDemoSlotId) ||
+          timetableSlots.find((s) => s.id === selectedDemoSlotId)
+        : undefined;
+
+    if (pickedSlot) {
+      void handleStartQRSession(pickedSlot, true);
+      return;
+    }
+
+    const nowDate = new Date(nowMs);
+    const endDate = new Date(nowMs + 10 * 60 * 1000);
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const start24 = `${pad2(nowDate.getHours())}:${pad2(nowDate.getMinutes())}`;
+    const end24 = `${pad2(endDate.getHours())}:${pad2(endDate.getMinutes())}`;
+    const fmt12 = (d: Date) =>
+      d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+
+    const rawWeekday = WEEKDAYS[nowDate.getDay()];
+    const demoDay: TimetableSlot['day'] =
+      rawWeekday === 'Monday' ||
+      rawWeekday === 'Tuesday' ||
+      rawWeekday === 'Wednesday' ||
+      rawWeekday === 'Thursday' ||
+      rawWeekday === 'Friday' ||
+      rawWeekday === 'Saturday'
+        ? rawWeekday
+        : 'Monday';
+
+    const demoSlot: TimetableSlot = {
+      id: `demo-slot-${Date.now()}`,
+      day: demoDay,
+      time: `${fmt12(nowDate)} - ${fmt12(endDate)}`,
+      startTime: start24,
+      endTime: end24,
+      courseCode: 'DEMO-QR',
+      courseTitle: 'Demo Attendance Check',
+      instructor: resolvedFacultyName,
+      facultyId: resolvedFacultyId,
+      facultyEmail: resolvedFacultyEmail,
+      department: currentFacultyMember?.department || currentUser.department || 'General',
+      room: 'Demo Room',
+      batch: 'All Batches',
+      type: 'Lecture',
+    };
+    void handleStartQRSession(demoSlot, true);
+  }, [
+    selectedDemoSlotId,
+    assignedLectures,
+    timetableSlots,
+    nowMs,
+    resolvedFacultyName,
+    resolvedFacultyId,
+    resolvedFacultyEmail,
+    currentFacultyMember?.department,
+    currentUser.department,
+    handleStartQRSession,
   ]);
 
   // Automatically open QR code at the scheduled lecture start time for today's active 10-minute window
@@ -734,7 +852,9 @@ export const FacultyQRAttendancePanel: React.FC = () => {
                   />
                   <span>
                     {activeSession.status === 'accepting' && sessionRemainingSec > 0
-                      ? 'LIVE DYNAMIC QR · OPEN FOR 10 MINUTES FROM LECTURE START'
+                      ? activeSession.isDemo
+                        ? 'DEMO ATTENDANCE QR · VALID FOR 10 MINUTES FROM GENERATION'
+                        : 'LIVE DYNAMIC QR · OPEN FOR 10 MINUTES FROM LECTURE START'
                       : '10-MINUTE QR WINDOW CLOSED · NO FURTHER ATTENDANCE ALLOWED'}
                   </span>
                 </div>
@@ -962,19 +1082,80 @@ export const FacultyQRAttendancePanel: React.FC = () => {
               Today&apos;s Assigned Lectures ({todayWeekday})
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Synced automatically with the ERP timetable. QR opens at the scheduled lecture start time for 10 minutes only, then closes automatically.
+              Synced automatically with the ERP timetable. QR opens at the scheduled lecture start time for 10 minutes only, or generate a 10-minute Demo QR anytime for checking.
             </p>
           </div>
-          {role === 'Director' && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowAllLectures((prev) => !prev)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              onClick={() => setShowDemoPicker((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-700/70 text-xs font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
             >
-              {showAllLectures ? 'Showing All Campus Lectures' : 'Show All Campus Lectures'}
+              <QrCode className="w-3.5 h-3.5" />
+              {showDemoPicker ? 'Hide Demo QR' : 'Demo Attendance QR (10m)'}
             </button>
-          )}
+            {role === 'Director' && (
+              <button
+                type="button"
+                onClick={() => setShowAllLectures((prev) => !prev)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {showAllLectures ? 'Showing All Campus Lectures' : 'Show All Campus Lectures'}
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* On-Demand Demo Attendance QR Bar (Any Timeslot, Valid Strictly 10 Minutes After Clicking Generate) */}
+        <AnimatePresence>
+          {showDemoPicker && (
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              className="rounded-xl p-4 bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/60 flex flex-col md:flex-row md:items-end gap-3"
+            >
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <label
+                  htmlFor="demo-qr-slot-select"
+                  className="block text-xs font-bold text-amber-950 dark:text-amber-100"
+                >
+                  Select Lecture / Timeslot for Demo QR Check
+                </label>
+                <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80">
+                  Works at any timeslot for testing student scanning. The generated QR stays active for exactly 10 minutes from clicking Generate.
+                </p>
+                <select
+                  id="demo-qr-slot-select"
+                  value={selectedDemoSlotId}
+                  onChange={(e) => setSelectedDemoSlotId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#191d24] border border-amber-300/80 dark:border-amber-700/70 text-xs font-medium text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500/40"
+                >
+                  <option value="INSTANT_DEMO">
+                    Instant Demo Lecture (Current Time · 10-Min Check)
+                  </option>
+                  {assignedLectures.map((slot) => (
+                    <option key={slot.id} value={slot.id}>
+                      {slot.day} · {slot.time} — {slot.courseCode} {slot.courseTitle} ({slot.batch})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                disabled={Boolean(startingSlotId)}
+                onClick={handleGenerateSelectedDemoQR}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                {startingSlotId?.startsWith('demo-')
+                  ? 'Generating Demo QR…'
+                  : 'Generate Demo QR (10 Min)'}
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {todayAssignedLectures.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center space-y-2">
@@ -984,7 +1165,8 @@ export const FacultyQRAttendancePanel: React.FC = () => {
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
               Add or assign today&apos;s lecture slots in the Timetable module under{' '}
-              <span className="font-semibold">{resolvedFacultyName}</span> ({resolvedFacultyId}) to launch live dynamic QR attendance.
+              <span className="font-semibold">{resolvedFacultyName}</span> ({resolvedFacultyId}), or use{' '}
+              <span className="font-semibold">Demo Attendance QR (10m)</span> above to test scanning anytime.
             </p>
           </div>
         ) : (
@@ -1022,7 +1204,9 @@ export const FacultyQRAttendancePanel: React.FC = () => {
                         }`}
                       >
                         {isRunningHere
-                          ? 'QR Live'
+                          ? activeSession?.isDemo
+                            ? 'Demo QR Live'
+                            : 'QR Live'
                           : isUnlocked
                           ? 'QR Open (10m)'
                           : isBefore
@@ -1048,7 +1232,7 @@ export const FacultyQRAttendancePanel: React.FC = () => {
                     </div>
                   </div>
 
-                  <div>
+                  <div className="space-y-2">
                     {isUnlocked ? (
                       <button
                         type="button"
@@ -1064,17 +1248,39 @@ export const FacultyQRAttendancePanel: React.FC = () => {
                           : `Show Live QR · ${formatCountdown(eligibility.secondsRemainingInWindow)} left`}
                       </button>
                     ) : isBefore ? (
-                      <div className="rounded-xl px-3 py-2 bg-slate-100 dark:bg-slate-800/80 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between">
-                        <span className="flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5" />
-                          Opens in {formatCountdown(eligibility.secondsUntilStart)}
-                        </span>
-                        <span className="text-[11px] font-semibold">10m QR</span>
-                      </div>
+                      <>
+                        <div className="rounded-xl px-3 py-2 bg-slate-100 dark:bg-slate-800/80 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                          <span className="flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5" />
+                            Opens in {formatCountdown(eligibility.secondsUntilStart)}
+                          </span>
+                          <span className="text-[11px] font-semibold">10m QR</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={startingSlotId === `demo-${slot.id}`}
+                          onClick={() => void handleStartQRSession(slot, true)}
+                          className="w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-300/80 dark:border-amber-700/70 text-amber-800 dark:text-amber-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          {startingSlotId === `demo-${slot.id}` ? 'Generating…' : 'Generate Demo QR (10m)'}
+                        </button>
+                      </>
                     ) : (
-                      <div className="rounded-xl px-3 py-2 bg-slate-100 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 text-center font-medium">
-                        10-minute QR window closed
-                      </div>
+                      <>
+                        <div className="rounded-xl px-3 py-2 bg-slate-100 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 text-center font-medium">
+                          10-minute QR window closed
+                        </div>
+                        <button
+                          type="button"
+                          disabled={startingSlotId === `demo-${slot.id}`}
+                          onClick={() => void handleStartQRSession(slot, true)}
+                          className="w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-300/80 dark:border-amber-700/70 text-amber-800 dark:text-amber-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          {startingSlotId === `demo-${slot.id}` ? 'Generating…' : 'Generate Demo QR (10m)'}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

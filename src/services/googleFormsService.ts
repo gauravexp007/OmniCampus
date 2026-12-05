@@ -4,7 +4,8 @@ import {
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import { workspaceAuth } from '../lib/firebase';
+import { workspaceAuth, browserPopupRedirectResolver } from '../lib/firebase';
+import { formatCrossBrowserAuthError } from '../utils/authHelpers';
 import {
   AdmissionFormConfig,
   AdmissionFormFieldQuestionIds,
@@ -28,24 +29,29 @@ formsAuthProvider.setCustomParameters({
   prompt: 'consent',
 });
 
-// In-memory only OAuth access token cache (never stored in localStorage/sessionStorage)
+// In-memory only OAuth access token cache with expiry tracking (never stored in localStorage/sessionStorage)
+const ACCESS_TOKEN_TTL_MS = 50 * 60 * 1000; // Refresh proactively before Google's 60-min OAuth token expiry
 let cachedAccessToken: string | null = null;
-let isSigningIn = false;
+let cachedAccessTokenExpiresAt = 0;
+let inFlightSignInPromise: Promise<{ user: User; accessToken: string }> | null = null;
+
+function mapWorkspaceAuthError(err: unknown): Error {
+  return new Error(formatCrossBrowserAuthError(err, 'workspace'));
+}
 
 export const initGoogleFormsAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
   return onAuthStateChanged(workspaceAuth, (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
+    const validToken = getGoogleFormsAccessToken();
+    if (user && validToken) {
+      onAuthSuccess?.(user, validToken);
+    } else if (!inFlightSignInPromise) {
+      if (!validToken) {
         cachedAccessToken = null;
-        onAuthFailure?.();
+        cachedAccessTokenExpiresAt = 0;
       }
-    } else {
-      cachedAccessToken = null;
       onAuthFailure?.();
     }
   });
@@ -55,29 +61,50 @@ export const signInGoogleForms = async (): Promise<{
   user: User;
   accessToken: string;
 }> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(workspaceAuth, formsAuthProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Unable to obtain Google access token. Please try signing in again.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return {
-      user: result.user,
-      accessToken: cachedAccessToken,
-    };
-  } finally {
-    isSigningIn = false;
+  if (inFlightSignInPromise) {
+    return inFlightSignInPromise;
   }
+
+  inFlightSignInPromise = (async () => {
+    try {
+      const result = await signInWithPopup(
+        workspaceAuth,
+        formsAuthProvider,
+        browserPopupRedirectResolver
+      );
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error('Unable to obtain Google access token. Please try signing in again.');
+      }
+      cachedAccessToken = credential.accessToken;
+      cachedAccessTokenExpiresAt = Date.now() + ACCESS_TOKEN_TTL_MS;
+      return {
+        user: result.user,
+        accessToken: cachedAccessToken,
+      };
+    } catch (err) {
+      throw mapWorkspaceAuthError(err);
+    } finally {
+      inFlightSignInPromise = null;
+    }
+  })();
+
+  return inFlightSignInPromise;
 };
 
 export const getGoogleFormsAccessToken = (): string | null => {
+  if (!cachedAccessToken) return null;
+  if (Date.now() >= cachedAccessTokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedAccessTokenExpiresAt = 0;
+    return null;
+  }
   return cachedAccessToken;
 };
 
 export const clearGoogleFormsAccessToken = () => {
   cachedAccessToken = null;
+  cachedAccessTokenExpiresAt = 0;
 };
 
 export interface ParsedFormSubmission {
@@ -108,13 +135,24 @@ async function parseGoogleApiError(res: Response, fallback: string): Promise<str
     const json = await res.json();
     const message = json?.error?.message;
     if (res.status === 401 || res.status === 403) {
-      if (res.status === 401) {
+      const lowerMsg = String(message || '').toLowerCase();
+      if (
+        res.status === 401 ||
+        lowerMsg.includes('credential') ||
+        lowerMsg.includes('token') ||
+        lowerMsg.includes('unauthenticated') ||
+        lowerMsg.includes('insufficient') ||
+        lowerMsg.includes('scope')
+      ) {
         clearGoogleFormsAccessToken();
       }
       return message || 'Google session expired or permission was denied. Please sign in with Google again.';
     }
     return message || fallback;
   } catch {
+    if (res.status === 401) {
+      clearGoogleFormsAccessToken();
+    }
     return fallback;
   }
 }

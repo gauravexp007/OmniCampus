@@ -44,29 +44,25 @@ export const EASING = {
   } as Transition,
 };
 
-// Page / Module Transition Variants with Asymmetric Timing
-// Exit is faster (160ms) than enter (260ms) to feel crisp and responsive
+// Page / Module Transition Variants — instant mount with crisp compositor-only flow-in
 export const pageTransitionVariants: Variants = {
   initial: {
     opacity: 0,
-    y: 8,
-    scale: 0.995,
+    y: 6,
   },
   animate: {
     opacity: 1,
     y: 0,
-    scale: 1,
     transition: {
-      duration: 0.24,
-      ease: [0.16, 1, 0.3, 1],
+      duration: 0.2,
+      ease: [0.22, 1, 0.36, 1],
     },
   },
   exit: {
     opacity: 0,
-    y: -6,
-    scale: 0.995,
+    y: -4,
     transition: {
-      duration: 0.16,
+      duration: 0.12,
       ease: [0.55, 0.085, 0.68, 0.53],
     },
   },

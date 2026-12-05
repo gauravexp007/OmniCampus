@@ -28,6 +28,7 @@ import { ERPModuleId, UserRole } from '../../types';
 import { cn } from '../../lib/utils';
 import { useERP } from '../../context/ERPContext';
 import { ThemeToggleButton } from '../common/ThemeToggleButton';
+import { prefetchModule } from '../../utils/moduleLoader';
 import sidebarBackdropImg from '../../assets/images/sidebar_unsplash_backdrop.jpg';
 
 interface SidebarProps {
@@ -80,7 +81,7 @@ export const StarlineBurstIcon: React.FC<{ className?: string }> = ({ className 
   </svg>
 );
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   currentModule,
   onSelectModule,
   isCollapsed,
@@ -174,6 +175,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           id="nav-item-profile-top"
           onClick={() => onSelectModule('profile')}
+          onMouseEnter={() => prefetchModule('profile')}
+          onFocus={() => prefetchModule('profile')}
+          onTouchStart={() => prefetchModule('profile')}
           className={cn(
             'no-theme-btn group relative flex items-center w-full rounded-2xl transition-all duration-200 text-left cursor-pointer border overflow-hidden',
             currentModule === 'profile'
@@ -246,6 +250,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       key={item.id}
                       id={`nav-item-${item.id}`}
                       onClick={() => onSelectModule(item.id)}
+                      onMouseEnter={() => prefetchModule(item.id)}
+                      onFocus={() => prefetchModule(item.id)}
+                      onTouchStart={() => prefetchModule(item.id)}
                       whileTap={{ scale: 0.96 }}
                       className={cn(
                         'no-theme-btn group relative flex items-center rounded-2xl text-xs font-semibold transition-all duration-200 cursor-pointer select-none overflow-hidden',
@@ -343,4 +350,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+Sidebar.displayName = 'Sidebar';

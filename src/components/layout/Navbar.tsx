@@ -207,6 +207,21 @@ export const Navbar: React.FC<NavbarProps> = ({
     });
   }, [allAdminRequests, requestTypeFilter, requestStatusFilter]);
 
+  const formatRequestActionError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error) {
+      try {
+        const parsed = JSON.parse(err.message);
+        if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+          return parsed.error;
+        }
+      } catch {
+        // Plain error message
+      }
+      return err.message || fallback;
+    }
+    return fallback;
+  };
+
   const handleApproveRequest = async (requestId: string, applicantName: string, requestedRole: string) => {
     setProcessingRequestId(requestId);
     setRequestActionFeedback(null);
@@ -220,10 +235,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     } catch (err) {
       setRequestActionFeedback({
         type: 'error',
-        message:
-          err instanceof Error
-            ? `Approval failed: ${err.message}`
-            : 'Could not approve this request. Please check your connection and try again.',
+        message: `Approval failed: ${formatRequestActionError(
+          err,
+          'Could not approve this request. Please check your connection and try again.'
+        )}`,
       });
     } finally {
       setProcessingRequestId(null);
@@ -243,10 +258,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     } catch (err) {
       setRequestActionFeedback({
         type: 'error',
-        message:
-          err instanceof Error
-            ? `Action failed: ${err.message}`
-            : 'Could not decline this request. Please try again.',
+        message: `Action failed: ${formatRequestActionError(
+          err,
+          'Could not decline this request. Please try again.'
+        )}`,
       });
     } finally {
       setProcessingRequestId(null);

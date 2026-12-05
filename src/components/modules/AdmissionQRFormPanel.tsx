@@ -344,10 +344,12 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
       );
     } catch (err) {
       const msg = formatErrorMessage(err, 'Unable to create Google Registration Form.');
-      setErrorMsg(msg);
       if (!getGoogleFormsAccessToken()) {
         setAccessToken(null);
         setNeedsAuth(true);
+        setErrorMsg('Your Google session expired. Click "Sign in with Google" to reconnect and try again.');
+      } else {
+        setErrorMsg(msg);
       }
     } finally {
       setIsCreating(false);
@@ -386,7 +388,14 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
       setExistingFormInput('');
       setStatusMsg('Existing Google Form linked and QR code generated.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to link Google Form.');
+      const msg = formatErrorMessage(err, 'Unable to link Google Form.');
+      if (!getGoogleFormsAccessToken()) {
+        setAccessToken(null);
+        setNeedsAuth(true);
+        setErrorMsg('Your Google session expired. Click "Sign in with Google" to reconnect and try again.');
+      } else {
+        setErrorMsg(msg);
+      }
     } finally {
       setIsLinking(false);
     }

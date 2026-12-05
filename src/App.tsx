@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { ERPModuleId } from './types';
 import { ERPProvider, useERP } from './context/ERPContext';
 import { DashboardLayoutProvider } from './context/DashboardLayoutContext';
@@ -8,14 +8,17 @@ import { Navbar } from './components/layout/Navbar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { pageTransitionVariants } from './utils/motion';
 import { CampusSkeletonPreview } from './components/common/CampusSkeletonPreview';
+import { ModuleSkeletonLoader } from './components/common/ModuleSkeletonLoader';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
 import { GradientGreyBackground } from './components/common/GradientGreyBackground';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { extractQRScanParamsFromLocation } from './utils/qrAttendanceHelpers';
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/authHelpers';
+import { LazyModules, prefetchModule, prefetchRoleModulesInIdle } from './utils/moduleLoader';
 
-// Code-split routes, overlays & modules so initial load only fetches what the active view needs
-const OverviewDashboard = lazy(() =>
-  import('./components/dashboard/OverviewDashboard').then((m) => ({ default: m.OverviewDashboard }))
-);
+const PENDING_QR_STORAGE_KEY = 'omnicampus_pending_qr_attendance';
+
+// Code-split overlays & auth gates (loaded on demand)
 const CommandDialog = lazy(() =>
   import('./components/layout/CommandDialog').then((m) => ({ default: m.CommandDialog }))
 );
@@ -37,81 +40,32 @@ const QRStudentVerificationPage = lazy(() =>
   }))
 );
 
-// Lazy-loaded ERP Module Components
-const StudentsModule = lazy(() =>
-  import('./components/modules/StudentsModule').then((m) => ({ default: m.StudentsModule }))
-);
-const FacultyModule = lazy(() =>
-  import('./components/modules/FacultyModule').then((m) => ({ default: m.FacultyModule }))
-);
-const AdmissionsModule = lazy(() =>
-  import('./components/modules/AdmissionsModule').then((m) => ({ default: m.AdmissionsModule }))
-);
-const AcademicsModule = lazy(() =>
-  import('./components/modules/AcademicsModule').then((m) => ({ default: m.AcademicsModule }))
-);
-const LecturePlanModule = lazy(() =>
-  import('./components/modules/LecturePlanModule').then((m) => ({ default: m.LecturePlanModule }))
-);
-const AttendanceModule = lazy(() =>
-  import('./components/modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
-);
-const TimetableModule = lazy(() =>
-  import('./components/modules/TimetableModule').then((m) => ({ default: m.TimetableModule }))
-);
-const ExamsModule = lazy(() =>
-  import('./components/modules/ExamsModule').then((m) => ({ default: m.ExamsModule }))
-);
-const ResultsModule = lazy(() =>
-  import('./components/modules/ResultsModule').then((m) => ({ default: m.ResultsModule }))
-);
-const NoticesModule = lazy(() =>
-  import('./components/modules/NoticesModule').then((m) => ({ default: m.NoticesModule }))
-);
-const StudentPerformanceAnalyticsDashboard = lazy(() =>
-  import('./components/modules/performance/StudentPerformanceAnalyticsDashboard').then((m) => ({
-    default: m.StudentPerformanceAnalyticsDashboard,
-  }))
-);
-const FinanceModule = lazy(() =>
-  import('./components/modules/FinanceModule').then((m) => ({ default: m.FinanceModule }))
-);
-const LibraryModule = lazy(() =>
-  import('./components/modules/LibraryModule').then((m) => ({ default: m.LibraryModule }))
-);
-const HostelModule = lazy(() =>
-  import('./components/modules/HostelModule').then((m) => ({ default: m.HostelModule }))
-);
-const HRModule = lazy(() =>
-  import('./components/modules/HRModule').then((m) => ({ default: m.HRModule }))
-);
-const DocumentsModule = lazy(() =>
-  import('./components/modules/DocumentsModule').then((m) => ({ default: m.DocumentsModule }))
-);
-const ReportsModule = lazy(() =>
-  import('./components/modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
-);
-const SettingsModule = lazy(() =>
-  import('./components/modules/SettingsModule').then((m) => ({ default: m.SettingsModule }))
-);
-const UserFilesModule = lazy(() =>
-  import('./components/modules/UserFilesModule').then((m) => ({ default: m.UserFilesModule }))
-);
-const ProfileModule = lazy(() =>
-  import('./components/modules/ProfileModule').then((m) => ({ default: m.ProfileModule }))
-);
-
-const ModuleChunkFallback: React.FC = () => (
-  <div className="w-full min-h-[320px] rounded-2xl bg-white/70 dark:bg-[#222832]/70 border border-slate-200/70 dark:border-slate-800/70 p-6 flex flex-col items-center justify-center gap-3 animate-pulse">
-    <div className="w-8 h-8 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
-    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Loading module…</p>
-  </div>
-);
+const {
+  OverviewDashboard,
+  StudentsModule,
+  FacultyModule,
+  AdmissionsModule,
+  AcademicsModule,
+  LecturePlanModule,
+  AttendanceModule,
+  TimetableModule,
+  ExamsModule,
+  ResultsModule,
+  NoticesModule,
+  StudentPerformanceAnalyticsDashboard,
+  FinanceModule,
+  LibraryModule,
+  HostelModule,
+  HRModule,
+  DocumentsModule,
+  ReportsModule,
+  SettingsModule,
+  UserFilesModule,
+  ProfileModule,
+} = LazyModules;
 
 const FullScreenChunkFallback: React.FC = () => (
-  <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 dark:bg-[#111419]">
-    <div className="w-8 h-8 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
-  </div>
+  <CampusSkeletonPreview reason="loading" />
 );
 
 function ERPAppContent() {
@@ -134,10 +88,32 @@ function ERPAppContent() {
   const [qrAttendanceParams, setQrAttendanceParams] = useState<{
     sessionId: string;
     token: string;
-  } | null>(null);
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const fromUrl = extractQRScanParamsFromLocation(
+      window.location.search,
+      window.location.pathname
+    );
+    if (fromUrl) {
+      safeStorageSet(PENDING_QR_STORAGE_KEY, JSON.stringify(fromUrl), 'session');
+      return fromUrl;
+    }
+    const saved = safeStorageGet(PENDING_QR_STORAGE_KEY, 'session');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as Partial<{ sessionId: string; token: string }>;
+        if (parsed?.sessionId && parsed?.token) {
+          return { sessionId: parsed.sessionId, token: parsed.token };
+        }
+      } catch {
+        safeStorageRemove(PENDING_QR_STORAGE_KEY, 'session');
+      }
+    }
+    return null;
+  });
   const mainViewportRef = useRef<HTMLElement>(null);
 
-  // Check URL query parameters for password reset or mobile QR attendance scan redirect
+  // Check URL query parameters for password reset link
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -145,19 +121,23 @@ function ERPAppContent() {
       if (mode === 'resetPassword') {
         setResetPasswordEmail(params.get('email') || '');
         setResetPasswordToken(params.get('token') || '');
-      } else if (mode === 'qrAttendance') {
-        const sid = (params.get('sid') || '').trim();
-        const tok = (params.get('tok') || '').trim();
-        if (sid && tok) {
-          setQrAttendanceParams({ sessionId: sid, token: tok });
-        }
       }
     }
   }, []);
 
-  // Stable navigation handler to prevent unnecessary re-renders of children
+  // Quietly pre-warm role-allowed section chunks during browser idle windows so section jumps are instant
+  useEffect(() => {
+    if (!firebaseUser || isAuthLoading || qrAttendanceParams) return;
+    return prefetchRoleModulesInIdle(role);
+  }, [firebaseUser, isAuthLoading, role, qrAttendanceParams]);
+
+  // Stable instant navigation handler + scroll reset
   const handleSelectModule = React.useCallback((mod: ERPModuleId) => {
+    prefetchModule(mod);
     setCurrentModule(mod);
+    if (mainViewportRef.current) {
+      mainViewportRef.current.scrollTop = 0;
+    }
   }, []);
 
   // Keyboard shortcut for Command Palette (Ctrl+K / Cmd+K)
@@ -213,22 +193,12 @@ function ERPAppContent() {
     );
   }
 
-  // Gate ERP behind Firebase sign-in / sign-up (preserve QR attendance link context during login)
+  // Gate ERP & QR Attendance behind OmniCampus ERP sign-in first:
+  // Students scanning an attendance QR log in here and are automatically moved to Mark Present right after login.
   if (!firebaseUser) {
     return (
       <Suspense fallback={<FullScreenChunkFallback />}>
-        {qrAttendanceParams && (
-          <div className="fixed top-3 inset-x-3 z-50 max-w-lg mx-auto rounded-xl bg-teal-50/95 dark:bg-teal-950/95 border border-teal-200 dark:border-teal-800 px-4 py-3 shadow-lg text-center">
-            <p className="text-xs font-bold text-teal-950 dark:text-teal-100">
-              Smart QR Attendance Scan Detected
-            </p>
-            <p className="text-[11px] text-teal-800 dark:text-teal-200 mt-0.5">
-              Sign in with your Student ERP account to complete lecture verification for session{' '}
-              <span className="font-mono font-semibold">{qrAttendanceParams.sessionId}</span>.
-            </p>
-          </div>
-        )}
-        <AuthScreen />
+        <AuthScreen pendingAttendanceScan={Boolean(qrAttendanceParams)} />
       </Suspense>
     );
   }
@@ -278,7 +248,7 @@ function ERPAppContent() {
     );
   }
 
-  // Dedicated mobile-responsive Student QR Attendance verification view when opened via Camera / Google Lens
+  // After student logs in at the ERP login window, move them straight to the QR Attendance Mark Present section
   if (qrAttendanceParams) {
     return (
       <Suspense fallback={<FullScreenChunkFallback />}>
@@ -287,10 +257,10 @@ function ERPAppContent() {
           token={qrAttendanceParams.token}
           onExitToDashboard={() => {
             setQrAttendanceParams(null);
+            safeStorageRemove(PENDING_QR_STORAGE_KEY, 'session');
             setCurrentModule('attendance');
             if (typeof window !== 'undefined') {
-              const cleanUrl = window.location.origin + window.location.pathname;
-              window.history.replaceState({}, document.title, cleanUrl);
+              window.history.replaceState({}, document.title, `${window.location.origin}/`);
             }
           }}
         />
@@ -402,20 +372,17 @@ function ERPAppContent() {
           className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4 md:p-6 pb-24 md:pb-6 bg-transparent dark:bg-transparent transition-colors duration-200"
         >
           <div className="max-w-[1440px] mx-auto space-y-4 md:space-y-6">
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={currentModule}
-                variants={pageTransitionVariants}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                className="w-full"
-              >
-                <Suspense fallback={<ModuleChunkFallback />}>
-                  {renderModuleContent()}
-                </Suspense>
-              </motion.div>
-            </AnimatePresence>
+            <motion.div
+              key={currentModule}
+              variants={pageTransitionVariants}
+              initial="initial"
+              animate="animate"
+              className="w-full"
+            >
+              <Suspense fallback={<ModuleSkeletonLoader moduleId={currentModule} />}>
+                {renderModuleContent()}
+              </Suspense>
+            </motion.div>
           </div>
         </main>
 

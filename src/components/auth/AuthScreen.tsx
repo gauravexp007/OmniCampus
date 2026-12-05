@@ -7,7 +7,21 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { doc, setDoc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
-import { auth, googleProvider, db } from '../../lib/firebase';
+import {
+  auth,
+  googleProvider,
+  db,
+  browserPopupRedirectResolver,
+} from '../../lib/firebase';
+import {
+  safeStorageGet,
+  safeStorageSet,
+  safeStorageRemove,
+  getFirebaseAuthErrorCode,
+  isDismissedPopupError,
+  isTransientFirestoreAuthSyncError,
+  formatCrossBrowserAuthError,
+} from '../../utils/authHelpers';
 import {
   ADMIN_EMAIL,
   ADMIN_EMAILS,
@@ -134,21 +148,21 @@ async function dispatchSignupApprovalRequest(payload: SignupApprovalPayload) {
 
 interface AuthModalProps {
   initialMode?: 'signin' | 'signup';
+  pendingAttendanceScan?: boolean;
   onSuccess?: () => void;
 }
 
-export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', onSuccess }) => {
+export const AuthScreen: React.FC<AuthModalProps> = ({
+  initialMode = 'signin',
+  pendingAttendanceScan = false,
+  onSuccess,
+}) => {
   const { isDarkMode, toggleDarkMode } = useERP();
   const [isSignUp, setIsSignUp] = useState(initialMode === 'signup');
   const [activeScene, setActiveScene] = useState<AnimationScene>('robot');
   const [focusedField, setFocusedField] = useState<'email' | 'password' | 'name' | 'general' | null>(null);
 
-  const [email, setEmail] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('omnicampus_remember_email') || '';
-    }
-    return '';
-  });
+  const [email, setEmail] = useState(() => safeStorageGet('omnicampus_remember_email') || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -167,6 +181,7 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
   const [resetToken, setResetToken] = useState('');
 
   const pageContainerRef = useRef<HTMLDivElement>(null);
+  const googleSignInInFlightRef = useRef(false);
 
   // Check if user landed from legitimate password reset link
   useEffect(() => {
@@ -205,9 +220,9 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
     setIsLoading(true);
 
     if (rememberMe && email.trim()) {
-      localStorage.setItem('omnicampus_remember_email', email.trim());
+      safeStorageSet('omnicampus_remember_email', email.trim());
     } else {
-      localStorage.removeItem('omnicampus_remember_email');
+      safeStorageRemove('omnicampus_remember_email');
     }
 
     try {
@@ -368,9 +383,22 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
         }
 
         const firebaseUser = userCred.user;
+        // Ensure Firestore receives the fresh auth token immediately across all browsers
+        await firebaseUser.getIdToken(true).catch(() => {});
 
         const userDocRef = doc(db, 'users', firebaseUser.uid);
-        const snap = await getDoc(userDocRef);
+        let snap;
+        try {
+          snap = await getDoc(userDocRef);
+        } catch (docErr) {
+          if (isTransientFirestoreAuthSyncError(docErr)) {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            await firebaseUser.getIdToken(true).catch(() => {});
+            snap = await getDoc(userDocRef);
+          } else {
+            throw docErr;
+          }
+        }
         const facultyYear = new Date().getFullYear();
         const uniqueFacultyId = `FAC-${facultyYear}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -688,64 +716,38 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
 
       onSuccess?.();
     } catch (err: unknown) {
-      const authCode =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      const errMessage = err instanceof Error ? err.message : '';
-
-      const isInvalidCredential =
+      const authCode = getFirebaseAuthErrorCode(err);
+      const isExpectedUserError =
         authCode === 'auth/invalid-credential' ||
         authCode === 'auth/wrong-password' ||
         authCode === 'auth/user-not-found' ||
-        errMessage.includes('auth/invalid-credential') ||
-        errMessage.includes('auth/wrong-password') ||
-        errMessage.includes('auth/user-not-found');
-
-      const isExpectedUserError =
-        isInvalidCredential ||
         authCode === 'auth/email-already-in-use' ||
         authCode === 'auth/weak-password' ||
         authCode === 'auth/invalid-email' ||
-        authCode === 'auth/too-many-requests' ||
-        errMessage.includes('auth/email-already-in-use') ||
-        errMessage.includes('auth/weak-password') ||
-        errMessage.includes('auth/invalid-email') ||
-        errMessage.includes('auth/too-many-requests');
+        authCode === 'auth/too-many-requests';
 
       if (!isExpectedUserError) {
         console.warn('Authentication notice:', err);
       }
 
-      if (isInvalidCredential) {
-        setError(
-          'Incorrect email or password. Double-check your credentials, sign in with Google if you registered using Google, or use Forgot Password.'
-        );
-      } else if (authCode === 'auth/email-already-in-use' || errMessage.includes('auth/email-already-in-use')) {
-        setError('An account with this email already exists. Switch to Sign In to log in.');
-      } else if (authCode === 'auth/weak-password' || errMessage.includes('auth/weak-password')) {
-        setError('Password should be at least 6 characters.');
-      } else if (authCode === 'auth/invalid-email' || errMessage.includes('auth/invalid-email')) {
-        setError('Please provide a valid email address.');
-      } else if (authCode === 'auth/too-many-requests' || errMessage.includes('auth/too-many-requests')) {
-        setError('Too many failed sign-in attempts. Please wait a moment or click Forgot Password.');
-      } else if (errMessage) {
-        setError(errMessage);
-      } else {
-        setError('Authentication failed. Please verify your credentials and try again.');
-      }
+      setError(formatCrossBrowserAuthError(err, isSignUp ? 'signup' : 'signin'));
     } finally {
       setIsLoading(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
+    if (googleSignInInFlightRef.current) return;
+    googleSignInInFlightRef.current = true;
     setError(null);
     setSocialNotice(null);
     setIsLoading(true);
     try {
-      const userCred = await signInWithPopup(auth, googleProvider);
+      // Trigger signInWithPopup synchronously inside the click handler (before any await)
+      // so Safari, Firefox, Brave, and Edge honor the user gesture and do not block the popup.
+      const userCred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
       const firebaseUser = userCred.user;
+      await firebaseUser.getIdToken(true).catch(() => {});
       const cleanEmail = (firebaseUser.email || '').trim().toLowerCase();
       const isDesignatedAdmin = isDesignatedAdminEmail(cleanEmail);
       const assignedRole: UserRole = isDesignatedAdmin
@@ -757,7 +759,18 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
         : 'Student';
 
       const userDocRef = doc(db, 'users', firebaseUser.uid);
-      const snap = await getDoc(userDocRef);
+      let snap;
+      try {
+        snap = await getDoc(userDocRef);
+      } catch (docErr) {
+        if (isTransientFirestoreAuthSyncError(docErr)) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          await firebaseUser.getIdToken(true).catch(() => {});
+          snap = await getDoc(userDocRef);
+        } else {
+          throw docErr;
+        }
+      }
       const facultyYear = new Date().getFullYear();
       const uniqueFacultyId = `FAC-${facultyYear}-${Math.floor(1000 + Math.random() * 9000)}`;
       const uniqueDirectorId = `DIR-${facultyYear}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -915,22 +928,12 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
 
       onSuccess?.();
     } catch (err: unknown) {
-      const authCode =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      const errMessage = err instanceof Error ? err.message : '';
-      const isDismissedPopup =
-        authCode === 'auth/popup-closed-by-user' ||
-        authCode === 'auth/cancelled-popup-request' ||
-        errMessage.includes('popup-closed-by-user') ||
-        errMessage.includes('cancelled-popup-request');
-
-      if (!isDismissedPopup) {
+      if (!isDismissedPopupError(err)) {
         console.warn('Google Sign-in notice:', err);
-        setError(errMessage || 'Google Sign-in failed. Please try again.');
+        setError(formatCrossBrowserAuthError(err, 'google'));
       }
     } finally {
+      googleSignInInFlightRef.current = false;
       setIsLoading(false);
     }
   };
@@ -1101,7 +1104,11 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
                   isDarkMode ? 'text-white' : 'text-[#0f172a]'
                 )}
               >
-                {isSignUp ? 'Create Account' : 'Welcome Back'}
+                {pendingAttendanceScan
+                  ? 'OmniCampus Attendance Login'
+                  : isSignUp
+                  ? 'Create Account'
+                  : 'Welcome Back'}
               </h1>
               <p
                 className={cn(
@@ -1109,9 +1116,23 @@ export const AuthScreen: React.FC<AuthModalProps> = ({ initialMode = 'signin', o
                   isDarkMode ? 'text-slate-300' : 'text-[#64748b]'
                 )}
               >
-                {isSignUp ? 'Sign up to continue' : 'Sign in to continue'}
+                {pendingAttendanceScan
+                  ? 'Sign in with your ERP account to mark attendance Present'
+                  : isSignUp
+                  ? 'Sign up to continue'
+                  : 'Sign in to continue'}
               </p>
             </div>
+
+            {pendingAttendanceScan && (
+              <div className="mb-3 p-2.5 lg:p-3 rounded-xl lg:rounded-2xl bg-teal-500/15 backdrop-blur-md border border-teal-400/35 flex items-start gap-2 text-teal-800 dark:text-teal-200 text-xs">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-teal-600 dark:text-teal-300" />
+                <span>
+                  <strong>Attendance QR detected.</strong> Sign in to your OmniCampus ERP student
+                  account and you will be moved straight to the Mark Present screen.
+                </span>
+              </div>
+            )}
 
             {/* Error Message */}
             {error && (

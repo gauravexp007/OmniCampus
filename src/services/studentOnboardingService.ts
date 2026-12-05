@@ -91,9 +91,12 @@ export interface ProvisionStudentAccountResult {
   department: string;
 }
 
+// Serialize secondary auth provisioning so rapid batch onboarding never races on shared auth state
+let provisionChain: Promise<void> = Promise.resolve();
+
 /**
  * Creates a Firebase Authentication email/password login for a newly registered student
- * using a secondary Firebase app instance so the logged-in Admin session is never interrupted.
+ * using an isolated in-memory secondary Firebase app instance so the logged-in Admin session is never interrupted.
  */
 export async function provisionStudentAccountFromRegistration(params: {
   email: string;
@@ -102,57 +105,76 @@ export async function provisionStudentAccountFromRegistration(params: {
   existingEnrollmentNo?: string;
   responseId?: string;
 }): Promise<ProvisionStudentAccountResult> {
-  const cleanEmail = params.email.trim().toLowerCase();
-  const tempPassword = generateUniqueRegistrationPassword();
-  const enrollmentNo =
-    params.existingEnrollmentNo || generateStudentEnrollmentNo(params.responseId);
-  const department = deriveDepartmentFromCourse(params.coursePreferred);
+  const runProvision = async (): Promise<ProvisionStudentAccountResult> => {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const tempPassword = generateUniqueRegistrationPassword();
+    const enrollmentNo =
+      params.existingEnrollmentNo || generateStudentEnrollmentNo(params.responseId);
+    const department = deriveDepartmentFromCourse(params.coursePreferred);
 
-  const provisionerAuth = getStudentProvisionerAuth();
+    const provisionerAuth = getStudentProvisionerAuth();
 
-  try {
-    const userCred = await createUserWithEmailAndPassword(
-      provisionerAuth,
-      cleanEmail,
-      tempPassword
-    );
     try {
-      await updateProfile(userCred.user, {
-        displayName: params.candidateName.trim(),
-      });
-    } catch {
-      // Non-fatal profile display name notice
-    }
+      // Clear any lingering secondary session before creating the next student login
+      if (provisionerAuth.currentUser) {
+        await signOut(provisionerAuth).catch(() => {});
+      }
 
-    const createdUid = userCred.user.uid;
-    await signOut(provisionerAuth);
+      const userCred = await createUserWithEmailAndPassword(
+        provisionerAuth,
+        cleanEmail,
+        tempPassword
+      );
+      try {
+        await updateProfile(userCred.user, {
+          displayName: params.candidateName.trim(),
+        });
+      } catch {
+        // Non-fatal profile display name notice
+      }
 
-    return {
-      uid: createdUid,
-      alreadyExisted: false,
-      tempPassword,
-      enrollmentNo,
-      department,
-    };
-  } catch (err: any) {
-    try {
-      await signOut(provisionerAuth);
-    } catch {
-      // Ignore cleanup signout errors
-    }
+      const createdUid = userCred.user.uid;
 
-    if (err?.code === 'auth/email-already-in-use') {
       return {
-        uid: null,
-        alreadyExisted: true,
+        uid: createdUid,
+        alreadyExisted: false,
         tempPassword,
         enrollmentNo,
         department,
       };
-    }
+    } catch (err: any) {
+      if (err?.code === 'auth/email-already-in-use') {
+        return {
+          uid: null,
+          alreadyExisted: true,
+          tempPassword,
+          enrollmentNo,
+          department,
+        };
+      }
 
-    throw new Error(
-      err?.message || 'Unable to create student login account for this email address.'
-    );
-  }
+      if (err?.code === 'auth/invalid-email') {
+        throw new Error('The student email address is invalid.');
+      }
+      if (err?.code === 'auth/too-many-requests') {
+        throw new Error('Too many authentication requests in a short time. Please wait a moment and retry.');
+      }
+      if (err?.code === 'auth/network-request-failed') {
+        throw new Error('Network error while creating the student login account. Please retry.');
+      }
+
+      throw new Error(
+        err?.message || 'Unable to create student login account for this email address.'
+      );
+    } finally {
+      await signOut(provisionerAuth).catch(() => {});
+    }
+  };
+
+  const resultPromise = provisionChain.then(runProvision, runProvision);
+  provisionChain = resultPromise.then(
+    () => undefined,
+    () => undefined
+  );
+  return resultPromise;
 }

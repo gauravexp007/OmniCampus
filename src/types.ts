@@ -314,6 +314,7 @@ export interface QRAttendanceSession {
   eligibleCount: number;
   presentCount: number;
   absentCount: number;
+  isDemo?: boolean;
   createdAt: string;
   updatedAt?: string;
 }

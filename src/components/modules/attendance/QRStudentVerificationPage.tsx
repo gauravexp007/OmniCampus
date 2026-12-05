@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
+import { doc, getDoc } from 'firebase/firestore';
 import {
   ShieldCheck,
   Clock,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Lock,
   UserCheck,
   BookOpen,
@@ -13,11 +13,13 @@ import {
   ArrowLeft,
   Loader2,
   QrCode,
-  LogOut,
   Calendar,
+  Hash,
+  Send,
 } from 'lucide-react';
+import { db } from '../../../lib/firebase';
 import { useERP } from '../../../context/ERPContext';
-import { QRAttendanceRecord } from '../../../types';
+import { QRAttendanceRecord, QRAttendanceSession } from '../../../types';
 import {
   fetchQRSessionStatusAPI,
   formatCountdown,
@@ -25,7 +27,40 @@ import {
   QRSessionStatusResponse,
   syncServerTimeOffset,
   verifyStudentQRAttendanceAPI,
+  verifyStudentQRFirestoreSessionAPI,
 } from '../../../services/qrAttendanceService';
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../../../utils/authHelpers';
+
+const PENDING_QR_STORAGE_KEY = 'omnicampus_pending_qr_attendance';
+const DEVICE_ID_STORAGE_KEY = 'omnicampus_qr_device_id';
+const RECEIPT_STORAGE_PREFIX = 'omnicampus_qr_receipt_';
+
+function getOrCreateDeviceId(): string {
+  if (typeof window === 'undefined') return '';
+  const existing = safeStorageGet(DEVICE_ID_STORAGE_KEY, 'local');
+  if (existing && existing.length >= 8) return existing;
+  try {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    const created = `dev-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    safeStorageSet(DEVICE_ID_STORAGE_KEY, created, 'local');
+    return created;
+  } catch {
+    return '';
+  }
+}
+
+function loadSavedReceipt(sessionId: string): QRAttendanceRecord | null {
+  if (typeof window === 'undefined' || !sessionId) return null;
+  const raw = safeStorageGet(`${RECEIPT_STORAGE_PREFIX}${sessionId}`, 'local');
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as QRAttendanceRecord;
+    return parsed && parsed.sessionId === sessionId ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 interface QRStudentVerificationPageProps {
   sessionId: string;
@@ -47,20 +82,26 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
     qrAttendanceRecords,
     commitImmutableQRAttendanceRecord,
     appendQRAuditLog,
-    logout,
+    addNotification,
   } = useERP();
 
+  const deviceId = useMemo(() => getOrCreateDeviceId(), []);
+
   const [sessionStatus, setSessionStatus] = useState<QRSessionStatusResponse | null>(null);
+  const [directFirestoreSession, setDirectFirestoreSession] = useState<QRAttendanceSession | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [manualEnrollment, setManualEnrollment] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
-  const [submittedRecord, setSubmittedRecord] = useState<QRAttendanceRecord | null>(null);
+  const [submittedRecord, setSubmittedRecord] = useState<QRAttendanceRecord | null>(() =>
+    loadSavedReceipt(sessionId)
+  );
   const [verifyError, setVerifyError] = useState<{ code?: string; message: string } | null>(null);
 
-  // Resolve authenticated student's ERP directory profile
+  // Resolve authenticated ERP user's student directory record
   const matchedStudentProfile = useMemo(() => {
     const emailLower = (currentUser.email || firebaseUser?.email || '').trim().toLowerCase();
     const idNum = (currentUser.idNumber || '').trim().toLowerCase();
@@ -75,64 +116,126 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
     );
   }, [students, currentUser, firebaseUser]);
 
-  const resolvedStudentId = matchedStudentProfile?.id || firebaseUser?.uid || currentUser.uid || '';
-  const resolvedEnrollmentNo =
-    matchedStudentProfile?.enrollmentNo || currentUser.idNumber || currentUser.email || 'UNASSIGNED';
-  const resolvedStudentName = matchedStudentProfile?.name || currentUser.name || 'Student';
-  const resolvedDepartment =
-    matchedStudentProfile?.department || currentUser.department || 'General';
+  const profileEnrollmentNo = (
+    matchedStudentProfile?.enrollmentNo ||
+    currentUser.idNumber ||
+    ''
+  ).trim();
+  const needsEnrollmentInput = profileEnrollmentNo.length < 2;
 
-  // Firestore fallback session metadata (if session already closed or server restarted)
-  const firestoreSession = useMemo(
+  const resolvedStudentId =
+    matchedStudentProfile?.id || firebaseUser?.uid || currentUser.uid || '';
+  const resolvedEnrollmentNo = (profileEnrollmentNo || manualEnrollment).trim();
+  const resolvedStudentName = (
+    matchedStudentProfile?.name ||
+    currentUser.name ||
+    firebaseUser?.displayName ||
+    currentUser.email?.split('@')[0] ||
+    ''
+  ).trim();
+  const resolvedStudentEmail = (
+    matchedStudentProfile?.email ||
+    currentUser.email ||
+    firebaseUser?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const resolvedDepartment =
+    matchedStudentProfile?.department ||
+    currentUser.department ||
+    sessionStatus?.session.department ||
+    directFirestoreSession?.department ||
+    'General';
+
+  // Firestore session metadata from either context live stream or direct read
+  const contextFirestoreSession = useMemo(
     () => qrAttendanceSessions.find((s) => s.id === sessionId) || null,
     [qrAttendanceSessions, sessionId]
   );
+  const resolvedFirestoreSession = directFirestoreSession || contextFirestoreSession;
 
-  // Check if student already has a permanent record for this session in Firestore
+  // Check if logged-in student already has a permanent record for this session in Firestore
   const existingPermanentRecord = useMemo(() => {
-    const emailLower = (currentUser.email || firebaseUser?.email || '').trim().toLowerCase();
+    const emailLower = resolvedStudentEmail.toLowerCase();
     return (
       qrAttendanceRecords.find(
         (r) =>
           r.sessionId === sessionId &&
-          (r.studentId === resolvedStudentId ||
+          ((resolvedStudentId && r.studentId === resolvedStudentId) ||
             (firebaseUser?.uid && r.studentUid === firebaseUser.uid) ||
             (emailLower && r.studentEmail?.toLowerCase() === emailLower) ||
             (resolvedEnrollmentNo &&
               r.enrollmentNo?.toLowerCase() === resolvedEnrollmentNo.toLowerCase()))
       ) || null
     );
-  }, [qrAttendanceRecords, sessionId, resolvedStudentId, firebaseUser, currentUser.email, resolvedEnrollmentNo]);
+  }, [
+    qrAttendanceRecords,
+    sessionId,
+    resolvedStudentId,
+    firebaseUser,
+    resolvedStudentEmail,
+    resolvedEnrollmentNo,
+  ]);
 
-  // Initial server clock sync + session lookup
+  // Dual-source session loader: checks both server RAM and Cloud Firestore so cross-container scans
+  // (e.g., Faculty on ais-dev-* -> Student on ais-pre-* / custom OmniCampus domain) ALWAYS work.
   useEffect(() => {
     let active = true;
     const loadSession = async () => {
       setLoadingStatus(true);
       setStatusError(null);
-      try {
-        const [{ serverOffsetMs: offset }, statusData] = await Promise.all([
-          syncServerTimeOffset(),
-          fetchQRSessionStatusAPI(sessionId),
-        ]);
-        if (!active) return;
-        setServerOffsetMs(offset);
-        setSessionStatus(statusData);
-      } catch (err) {
-        if (!active) return;
-        const apiErr = err as QRApiError;
-        setStatusError(apiErr?.message || 'Unable to verify this QR attendance session.');
-      } finally {
-        if (active) setLoadingStatus(false);
+
+      const [timeRes, apiStatusRes, fsDocRes] = await Promise.allSettled([
+        syncServerTimeOffset(),
+        fetchQRSessionStatusAPI(sessionId),
+        getDoc(doc(db, 'attendance', `qrsess__${sessionId}`)),
+      ]);
+
+      if (!active) return;
+
+      if (timeRes.status === 'fulfilled') {
+        setServerOffsetMs(timeRes.value.serverOffsetMs);
+        setNowMs(Date.now() + timeRes.value.serverOffsetMs);
       }
+
+      let foundServerStatus: QRSessionStatusResponse | null = null;
+      if (apiStatusRes.status === 'fulfilled') {
+        foundServerStatus = apiStatusRes.value;
+        setSessionStatus(foundServerStatus);
+      }
+
+      let foundFsSession: QRAttendanceSession | null = null;
+      if (fsDocRes.status === 'fulfilled' && fsDocRes.value.exists()) {
+        const raw = fsDocRes.value.data() as Record<string, unknown>;
+        foundFsSession = {
+          ...(raw as unknown as QRAttendanceSession),
+          id: typeof raw.id === 'string' && raw.id.trim() ? raw.id : sessionId,
+        };
+        setDirectFirestoreSession(foundFsSession);
+      }
+
+      if (!foundServerStatus && !foundFsSession && !contextFirestoreSession) {
+        const apiReason =
+          apiStatusRes.status === 'rejected'
+            ? ((apiStatusRes.reason as QRApiError)?.message || '')
+            : '';
+        setStatusError(
+          apiReason ||
+            'This QR attendance session has expired or could not be found. Please ask your faculty to show the active QR code.'
+        );
+      }
+
+      setLoadingStatus(false);
     };
+
     void loadSession();
     return () => {
       active = false;
     };
-  }, [sessionId]);
+  }, [sessionId, contextFirestoreSession]);
 
-  // Smooth 1-second server-synchronized clock tick
+  // Smooth server-synchronized clock tick
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowMs(Date.now() + serverOffsetMs);
@@ -140,7 +243,7 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
     return () => window.clearInterval(timer);
   }, [serverOffsetMs]);
 
-  const activeMeta = sessionStatus?.session || firestoreSession;
+  const activeMeta = sessionStatus?.session || resolvedFirestoreSession;
   const submissionDeadlineMs = activeMeta?.submissionDeadlineMs || 0;
   const submissionRemainingSec = submissionDeadlineMs
     ? Math.max(0, Math.ceil((submissionDeadlineMs - nowMs) / 1000))
@@ -149,38 +252,110 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
   const submissionProgressPct = Math.min(100, Math.max(0, (submissionRemainingSec / 600) * 100));
   const isDeadlineExpired =
     !loadingStatus &&
+    Boolean(activeMeta) &&
     (submissionRemainingSec <= 0 ||
       sessionStatus?.status === 'submission_closed' ||
       sessionStatus?.status === 'closed' ||
-      firestoreSession?.status === 'closed');
+      resolvedFirestoreSession?.status === 'closed');
 
   const finalRecord = submittedRecord || existingPermanentRecord;
 
-  const handleConfirmAttendance = async () => {
-    if (submitting || role !== 'Student') return;
+  // Clear pending QR redirect once receipt is confirmed so page refresh returns normally
+  useEffect(() => {
+    if (finalRecord) {
+      safeStorageRemove(PENDING_QR_STORAGE_KEY, 'session');
+    }
+  }, [finalRecord]);
+
+  const canSubmit =
+    !submitting &&
+    Boolean(activeMeta) &&
+    !isDeadlineExpired &&
+    Boolean(token) &&
+    Boolean(firebaseUser) &&
+    resolvedStudentName.length >= 2 &&
+    resolvedEnrollmentNo.length >= 2;
+
+  const handleConfirmAttendance = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (submitting || !firebaseUser) return;
+
+    if (resolvedStudentName.length < 2 || resolvedEnrollmentNo.length < 2) {
+      setVerifyError({
+        code: 'MISSING_STUDENT_DETAILS',
+        message: 'Please enter your Enrollment / Roll Number to mark attendance.',
+      });
+      return;
+    }
+
     setSubmitting(true);
     setVerifyError(null);
 
     try {
-      const response = await verifyStudentQRAttendanceAPI({
-        sessionId,
-        token,
-        studentId: resolvedStudentId,
-        enrollmentNo: resolvedEnrollmentNo,
-        studentName: resolvedStudentName,
-        department: resolvedDepartment,
-        role,
-      });
+      // Check Firestore immutability directly before verifying so duplicate scans are caught across containers
+      if (resolvedStudentId) {
+        try {
+          const existingSnap = await getDoc(
+            doc(db, 'student_attendance', `qrrec__${sessionId}__${resolvedStudentId}`)
+          );
+          if (existingSnap.exists()) {
+            const existingData = existingSnap.data() as QRAttendanceRecord;
+            setSubmittedRecord({
+              ...existingData,
+              id: existingData.id || `${sessionId}__${resolvedStudentId}`,
+            });
+            safeStorageRemove(PENDING_QR_STORAGE_KEY, 'session');
+            return;
+          }
+        } catch {
+          // Continue to server verification if direct read check is transiently unavailable
+        }
+      }
+
+      let response;
+      try {
+        response = await verifyStudentQRAttendanceAPI({
+          sessionId,
+          token,
+          studentId: resolvedStudentId || undefined,
+          enrollmentNo: resolvedEnrollmentNo,
+          studentName: resolvedStudentName,
+          studentEmail: resolvedStudentEmail || undefined,
+          department: resolvedDepartment,
+          deviceId: deviceId || undefined,
+        });
+      } catch (primaryErr) {
+        const apiErr = primaryErr as QRApiError;
+        // Cross-container fallback: Faculty generated QR on ais-dev-* and Student scanned on ais-pre-* / custom domain
+        if (
+          (apiErr?.code === 'SESSION_NOT_FOUND' || apiErr?.status === 404) &&
+          resolvedFirestoreSession
+        ) {
+          response = await verifyStudentQRFirestoreSessionAPI({
+            sessionId,
+            token,
+            session: resolvedFirestoreSession,
+            studentId: resolvedStudentId || undefined,
+            enrollmentNo: resolvedEnrollmentNo,
+            studentName: resolvedStudentName,
+            studentEmail: resolvedStudentEmail || undefined,
+            department: resolvedDepartment,
+            deviceId: deviceId || undefined,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
 
       const permanentRecord: QRAttendanceRecord = {
         id: response.recordId,
         sessionId: response.sessionId,
         timetableSlotId: response.timetableSlotId,
         studentId: response.student.studentId,
-        studentUid: response.studentUid,
+        studentUid: response.studentUid || firebaseUser.uid,
         enrollmentNo: response.student.enrollmentNo,
         studentName: response.student.studentName,
-        studentEmail: response.student.email || currentUser.email,
+        studentEmail: response.student.email || resolvedStudentEmail || '',
         facultyId: response.facultyId,
         facultyUid: response.facultyUid,
         facultyName: response.facultyName,
@@ -203,28 +378,64 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
         immutable: true,
       };
 
+      // Persist permanent immutable Present record directly to Cloud Firestore so the generating
+      // faculty's live attendance table receives it immediately in real time.
       await commitImmutableQRAttendanceRecord(permanentRecord);
-      await appendQRAuditLog({
-        sessionId: response.sessionId,
-        action: 'STUDENT_MARKED_PRESENT',
-        targetStudentId: permanentRecord.studentId,
-        targetEnrollmentNo: permanentRecord.enrollmentNo,
-        courseCode: permanentRecord.courseCode,
-        courseTitle: permanentRecord.courseTitle,
-        department: permanentRecord.department,
-        date: permanentRecord.date,
-        details: `${permanentRecord.studentName} (${permanentRecord.enrollmentNo}) verified dynamic QR token #${response.tokenWindowIndex} and marked PRESENT.`,
-        serverTimestampMs: response.serverTimestampMs,
+
+      // Save local receipt & clear pending scan redirect
+      safeStorageSet(
+        `${RECEIPT_STORAGE_PREFIX}${sessionId}`,
+        JSON.stringify(permanentRecord),
+        'local'
+      );
+      safeStorageRemove(PENDING_QR_STORAGE_KEY, 'session');
+
+      // Append audit trail & deliver live attendance notification to the faculty who generated the QR
+      const markedClock = new Date(response.serverTimestampMs).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
       });
+      await Promise.allSettled([
+        appendQRAuditLog({
+          sessionId: response.sessionId,
+          action: 'STUDENT_MARKED_PRESENT',
+          targetStudentId: permanentRecord.studentId,
+          targetEnrollmentNo: permanentRecord.enrollmentNo,
+          courseCode: permanentRecord.courseCode,
+          courseTitle: permanentRecord.courseTitle,
+          department: permanentRecord.department,
+          date: permanentRecord.date,
+          details: `${permanentRecord.studentName} (${permanentRecord.enrollmentNo}) logged in and verified QR token #${response.tokenWindowIndex} -> PRESENT.`,
+          serverTimestampMs: response.serverTimestampMs,
+        }),
+        addNotification({
+          id: `qr-present__${permanentRecord.id}`,
+          recipientRole: 'Faculty',
+          recipientId: permanentRecord.facultyUid || permanentRecord.facultyId || undefined,
+          title: `Attendance Marked: ${permanentRecord.studentName}`,
+          desc: `${permanentRecord.studentName} (${permanentRecord.enrollmentNo}) marked PRESENT for ${permanentRecord.courseCode} · ${permanentRecord.courseTitle} on ${permanentRecord.date} at ${markedClock}.`,
+          time: markedClock,
+          timestamp: response.serverTimestampMs,
+          read: false,
+          type: 'attendance',
+          metadata: {
+            courseCode: permanentRecord.courseCode,
+            courseTitle: permanentRecord.courseTitle,
+            date: permanentRecord.date,
+            status: 'Present',
+            markedBy: 'Student',
+            studentName: permanentRecord.studentName,
+          },
+        }),
+      ]);
 
       setSubmittedRecord(permanentRecord);
     } catch (err) {
       const apiErr = err as QRApiError;
       const code = apiErr?.code || 'VERIFICATION_FAILED';
-      const message = apiErr?.message || 'Attendance verification failed.';
+      const message = apiErr?.message || 'Attendance verification failed. Please scan the live QR again.';
       setVerifyError({ code, message });
 
-      // Record security audit event for transparency
       const auditAction =
         code === 'DUPLICATE_SCAN'
           ? 'DUPLICATE_SCAN_BLOCKED'
@@ -237,18 +448,22 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
           ? 'INVALID_OR_EXPIRED_TOKEN_BLOCKED'
           : 'UNAUTHORIZED_ATTEMPT_BLOCKED';
 
-      await appendQRAuditLog({
-        sessionId,
-        action: auditAction,
-        targetStudentId: resolvedStudentId,
-        targetEnrollmentNo: resolvedEnrollmentNo,
-        courseCode: activeMeta?.courseCode || 'UNKNOWN',
-        courseTitle: activeMeta?.courseTitle || 'QR Attendance Verification',
-        department: activeMeta?.department || resolvedDepartment,
-        date: activeMeta?.date || new Date().toISOString().split('T')[0],
-        details: `Blocked (${code}): ${message}`,
-        serverTimestampMs: apiErr?.serverNowMs || Date.now(),
-      });
+      try {
+        await appendQRAuditLog({
+          sessionId,
+          action: auditAction,
+          targetStudentId: resolvedStudentId || undefined,
+          targetEnrollmentNo: resolvedEnrollmentNo || undefined,
+          courseCode: activeMeta?.courseCode || 'UNKNOWN',
+          courseTitle: activeMeta?.courseTitle || 'QR Attendance Verification',
+          department: activeMeta?.department || resolvedDepartment,
+          date: activeMeta?.date || new Date().toISOString().split('T')[0],
+          details: `Blocked (${code}): ${message}`,
+          serverTimestampMs: apiErr?.serverNowMs || Date.now(),
+        });
+      } catch {
+        // Non-blocking audit notice
+      }
     } finally {
       setSubmitting(false);
     }
@@ -270,10 +485,10 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                Smart QR Attendance
+                OmniCampus Attendance
               </p>
               <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                Lecture Verification Portal
+                Mark Lecture Attendance
               </h1>
             </div>
           </div>
@@ -289,44 +504,11 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
         </div>
 
         <div className="p-5 sm:p-6 space-y-5">
-          {/* Role Guard: Only Students can mark student attendance */}
-          {role !== 'Student' ? (
-            <div className="rounded-xl p-5 bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 space-y-3">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <h2 className="text-sm font-bold text-amber-950 dark:text-amber-100">
-                    Student ERP Account Required
-                  </h2>
-                  <p className="text-xs leading-relaxed text-amber-900/90 dark:text-amber-200/90">
-                    You are currently signed in as <span className="font-semibold">{currentUser.name}</span> ({role}).
-                    Student QR attendance verification is restricted exclusively to authenticated Student accounts.
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={onExitToDashboard}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
-                >
-                  Open {role} Dashboard
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void logout()}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-xs font-semibold hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Switch Account
-                </button>
-              </div>
-            </div>
-          ) : loadingStatus ? (
+          {loadingStatus ? (
             <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
               <Loader2 className="w-8 h-8 text-teal-600 animate-spin" />
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                Synchronizing server clock & verifying lecture session…
+                Synchronizing OmniCampus lecture session…
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">Session {sessionId}</p>
             </div>
@@ -374,7 +556,7 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
                     }`}
                   >
                     {finalRecord.status === 'Present'
-                      ? 'Your lecture attendance has been verified by the server and permanently sealed.'
+                      ? `Verified and delivered live to ${finalRecord.facultyName}.`
                       : 'The 10-minute lecture attendance window closed before verification was completed.'}
                   </p>
                 </div>
@@ -395,8 +577,9 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500 dark:text-slate-400">Faculty</span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  <span className="text-slate-500 dark:text-slate-400">Sent to Faculty</span>
+                  <span className="font-semibold text-teal-700 dark:text-teal-300 inline-flex items-center gap-1">
+                    <Send className="w-3 h-3" />
                     {finalRecord.facultyName}
                   </span>
                 </div>
@@ -432,12 +615,12 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
                 onClick={onExitToDashboard}
                 className="w-full py-3 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-sm shadow-sm transition-colors cursor-pointer"
               >
-                View My Attendance Analytics
+                Open My Attendance Dashboard
               </button>
             </div>
           ) : (
-            /* Active Verification Form */
-            <div className="space-y-5">
+            /* Authenticated Student Mark Present Form */
+            <form onSubmit={(e) => void handleConfirmAttendance(e)} className="space-y-5">
               {/* Lecture Metadata Card */}
               {activeMeta ? (
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4 space-y-3">
@@ -485,7 +668,7 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
               ) : null}
 
               {/* Submission Countdown Timer */}
-              {activeMeta && !statusError && (
+              {activeMeta && (
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
@@ -513,39 +696,65 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
                 </div>
               )}
 
-              {/* Verified Authenticated Student Identity */}
-              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 p-4 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800/50 flex items-center justify-center text-sky-700 dark:text-sky-300 shrink-0">
-                  <UserCheck className="w-5 h-5" />
+              {/* Verified Signed-in Student Profile */}
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200/70 dark:border-teal-800/50 flex items-center justify-center text-teal-700 dark:text-teal-300 shrink-0">
+                    <UserCheck className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Signed-In OmniCampus {role}
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {resolvedStudentName}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                      {profileEnrollmentNo ? `${profileEnrollmentNo} · ` : ''}
+                      {resolvedStudentEmail}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Authenticated Student Account
-                  </p>
-                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {resolvedStudentName}
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
-                    {resolvedEnrollmentNo} · {currentUser.email}
-                  </p>
-                </div>
+
+                {needsEnrollmentInput && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <label
+                      htmlFor="qr-student-enrollment"
+                      className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Confirm Enrollment / Roll Number *
+                    </label>
+                    <div className="relative">
+                      <Hash className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="qr-student-enrollment"
+                        type="text"
+                        required
+                        value={manualEnrollment}
+                        onChange={(e) => setManualEnrollment(e.target.value)}
+                        placeholder="e.g., OMNI-2026-N0XO"
+                        className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl bg-white dark:bg-[#191d24] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 uppercase"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Error Banner (Expired Session, Expired 5s Token, Duplicate, Not Enrolled) */}
+              {/* Error Banner */}
               {(statusError || verifyError) && (
                 <div className="rounded-xl p-4 bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/70 flex items-start gap-3">
                   <XCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                   <div className="space-y-1 text-xs">
                     <p className="font-bold text-rose-950 dark:text-rose-100">
                       {verifyError?.code === 'TOKEN_EXPIRED'
-                        ? 'QR Code Expired (5-Second Rotation)'
+                        ? 'QR Code Expired'
                         : verifyError?.code === 'DUPLICATE_SCAN'
-                        ? 'Duplicate Submission Blocked'
+                        ? 'Already Marked Present'
                         : verifyError?.code === 'DEADLINE_EXPIRED'
                         ? '10-Minute Attendance Window Closed'
-                        : verifyError?.code === 'NOT_ENROLLED'
-                        ? 'Enrollment Mismatch'
-                        : 'Verification Blocked'}
+                        : verifyError?.code === 'MISSING_STUDENT_DETAILS'
+                        ? 'Enrollment Number Required'
+                        : 'Attendance Verification Notice'}
                     </p>
                     <p className="text-rose-800 dark:text-rose-200/90 leading-relaxed">
                       {verifyError?.message || statusError}
@@ -557,35 +766,34 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
               {/* Primary Submission Action */}
               <div className="space-y-2.5">
                 <button
-                  type="button"
-                  disabled={submitting || Boolean(statusError) || isDeadlineExpired || !token}
-                  onClick={() => void handleConfirmAttendance()}
+                  type="submit"
+                  disabled={!canSubmit}
                   className="w-full py-3.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                 >
                   {submitting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      Verifying Dynamic Token…
+                      Recording Present Attendance…
                     </>
                   ) : isDeadlineExpired ? (
                     <>
                       <Lock className="w-4 h-4" />
-                      Submission Window Closed
+                      Attendance Window Closed
                     </>
                   ) : (
                     <>
                       <ShieldCheck className="w-4 h-4" />
-                      Verify &amp; Mark Attendance PRESENT
+                      Mark My Attendance PRESENT
                     </>
                   )}
                 </button>
 
                 <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
                   <Lock className="w-3 h-3" />
-                  Server-verified rotating token · Permanent &amp; non-editable once submitted
+                  Sent immediately to {activeMeta?.facultyName || 'your faculty'} · Permanent once submitted
                 </p>
               </div>
-            </div>
+            </form>
           )}
         </div>
       </motion.div>

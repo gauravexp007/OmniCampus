@@ -91,7 +91,7 @@ const QR_MASTER_SECRET =
     : crypto.randomBytes(32).toString('hex'));
 
 const QR_ROTATION_MS = 5_000; // 5-second rotating token
-const QR_GRACE_MS = 2_000; // 2-second boundary grace for in-flight mobile network requests
+const QR_SCAN_VALIDITY_WINDOWS = 125; // Retain active 10-min session nonces so students who log in after scanning can still submit until the strict 10-min lecture window closes
 const QR_SUBMISSION_WINDOW_MS = 10 * 60 * 1000; // Open for 10 minutes from scheduled lecture start
 const QR_MAX_SESSION_MS = 10 * 60 * 1000; // Closes strictly 10 minutes after scheduled lecture start
 const QR_POST_START_LOCK_MS = 0; // Opens immediately at scheduled lecture start time
@@ -100,9 +100,9 @@ const QR_POST_START_LOCK_MS = 0; // Opens immediately at scheduled lecture start
 let cachedGoogleCerts: Record<string, string> = {};
 let cachedCertsExpiresAt = 0;
 
-async function getGooglePublicCerts(): Promise<Record<string, string>> {
+async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
-  if (Object.keys(cachedGoogleCerts).length > 0 && now < cachedCertsExpiresAt) {
+  if (!forceRefresh && Object.keys(cachedGoogleCerts).length > 0 && now < cachedCertsExpiresAt) {
     return cachedGoogleCerts;
   }
   const resp = await fetch(
@@ -133,9 +133,23 @@ function decodeBase64UrlJson<T>(segment: string): T {
   return JSON.parse(buf.toString('utf8')) as T;
 }
 
-async function verifyFirebaseIdToken(authHeader?: string): Promise<VerifiedFirebaseUser | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
+function extractFirebaseTokenFromRequest(req: express.Request): string | undefined {
+  const customHeader = req.headers['x-firebase-id-token'];
+  if (typeof customHeader === 'string' && customHeader.trim()) {
+    return customHeader.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return undefined;
+}
+
+async function verifyFirebaseIdToken(rawTokenOrHeader?: string): Promise<VerifiedFirebaseUser | null> {
+  if (!rawTokenOrHeader) return null;
+  const token = rawTokenOrHeader.startsWith('Bearer ')
+    ? rawTokenOrHeader.slice(7).trim()
+    : rawTokenOrHeader.trim();
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
@@ -144,8 +158,13 @@ async function verifyFirebaseIdToken(authHeader?: string): Promise<VerifiedFireb
     const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
     if (header.alg !== 'RS256' || !header.kid) return null;
 
-    const certs = await getGooglePublicCerts();
-    const cert = certs[header.kid];
+    let certs = await getGooglePublicCerts(false);
+    let cert = certs[header.kid];
+    if (!cert) {
+      // Handle Google x509 signing key rotation seamlessly without stale 401 errors
+      certs = await getGooglePublicCerts(true);
+      cert = certs[header.kid];
+    }
     if (!cert) return null;
 
     const verifier = crypto.createVerify('RSA-SHA256');
@@ -194,6 +213,37 @@ interface ServerEligibleStudent {
   section?: string;
 }
 
+interface ServerVerifiedAttendanceRecord {
+  id: string;
+  sessionId: string;
+  timetableSlotId: string;
+  studentId: string;
+  studentUid?: string;
+  enrollmentNo: string;
+  studentName: string;
+  studentEmail: string;
+  facultyId: string;
+  facultyUid: string;
+  facultyName: string;
+  department: string;
+  courseCode: string;
+  courseTitle: string;
+  lectureLabel: string;
+  program?: string;
+  semester?: number;
+  batch: string;
+  room: string;
+  date: string;
+  timeSlot: string;
+  status: 'Present';
+  markedMethod: 'QR_SCAN';
+  serverTimestampMs: number;
+  markedAtIso: string;
+  tokenWindowIndex: number;
+  verificationSignature: string;
+  immutable: true;
+}
+
 interface ServerQRSession {
   id: string;
   sessionSecret: string;
@@ -220,14 +270,27 @@ interface ServerQRSession {
   closedAtMs?: number;
   status: 'accepting' | 'submission_closed' | 'closed';
   autoAbsentsFinalized: boolean;
+  isDemo?: boolean;
   eligibleStudents: ServerEligibleStudent[];
   windowNonces: Map<number, string>;
   markedStudentKeys: Set<string>;
+  markedEnrollmentKeys: Set<string>;
   markedUids: Set<string>;
+  markedDeviceIds: Set<string>;
   autoAbsentStudentKeys: Set<string>;
+  verifiedRecords: ServerVerifiedAttendanceRecord[];
 }
 
 const activeQRSessions = new Map<string, ServerQRSession>();
+
+interface CrossContainerSessionGuard {
+  studentKeys: Set<string>;
+  enrollmentKeys: Set<string>;
+  uids: Set<string>;
+  deviceIds: Set<string>;
+  expiresAtMs: number;
+}
+const crossContainerSessionGuards = new Map<string, CrossContainerSessionGuard>();
 
 // Periodically purge sessions older than 6 hours from server RAM (records live permanently in Firestore)
 setInterval(() => {
@@ -235,6 +298,11 @@ setInterval(() => {
   for (const [sid, session] of activeQRSessions.entries()) {
     if (session.openedAtMs < cutoff) {
       activeQRSessions.delete(sid);
+    }
+  }
+  for (const [sid, guard] of crossContainerSessionGuards.entries()) {
+    if (guard.expiresAtMs < cutoff) {
+      crossContainerSessionGuards.delete(sid);
     }
   }
 }, 15 * 60 * 1000).unref();
@@ -285,9 +353,9 @@ function safeEqualHex(a: string, b: string): boolean {
 
 function getOrMintWindowToken(session: ServerQRSession, nowMs: number) {
   const windowIndex = Math.floor(nowMs / QR_ROTATION_MS);
-  // Prune older nonces beyond previous 3 windows
+  // Prune older nonces beyond the valid mobile scan-to-submit window
   for (const existingWin of session.windowNonces.keys()) {
-    if (existingWin < windowIndex - 3) {
+    if (existingWin < windowIndex - QR_SCAN_VALIDITY_WINDOWS - 1) {
       session.windowNonces.delete(existingWin);
     }
   }
@@ -300,6 +368,10 @@ function getOrMintWindowToken(session: ServerQRSession, nowMs: number) {
   const token = `v1.${windowIndex}.${nonce}.${sig}`;
   const tokenExpiresAtMs = (windowIndex + 1) * QR_ROTATION_MS;
   return { token, windowIndex, tokenExpiresAtMs };
+}
+
+function normalizeEnrollmentKey(raw: string): string {
+  return (raw || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
 function normalizeStudentKey(student: Pick<ServerEligibleStudent, 'studentId' | 'enrollmentNo' | 'email'>): string {
@@ -329,6 +401,17 @@ function computeSessionLifecycle(session: ServerQRSession, nowMs: number) {
 async function startServer() {
   const app = express();
 
+  // Cross-browser OAuth popup compatibility (Chrome, Safari, Firefox, Edge, Brave, Opera)
+  // Allow popups to communicate back via window.opener while preserving same-origin security.
+  app.use((req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '15mb' }));
 
   // Health check
@@ -342,16 +425,17 @@ async function startServer() {
     res.json({ serverTimeMs: nowMs, iso: new Date(nowMs).toISOString() });
   });
 
-  // Create a live QR Attendance session (strictly gated >= 10 minutes after scheduled lecture start)
+  // Create a live QR Attendance session (opens at scheduled lecture start for 10 minutes only)
   app.post('/api/qr-attendance/session/create', async (req, res) => {
     try {
-      const user = await verifyFirebaseIdToken(req.headers.authorization);
+      const user = await verifyFirebaseIdToken(extractFirebaseTokenFromRequest(req));
       if (!user) {
         res.status(401).json({ code: 'UNAUTHORIZED', error: 'Authentication required to start a QR attendance session.' });
         return;
       }
 
       const body = req.body || {};
+      const demoMode = Boolean(body.demoMode);
       const timetableSlotId = String(body.timetableSlotId || '').trim();
       const facultyId = String(body.facultyId || user.uid).trim();
       const facultyName = String(body.facultyName || user.name || user.email || 'Faculty').trim();
@@ -372,20 +456,10 @@ async function startServer() {
         ? Math.max(-840, Math.min(840, Math.round(rawTzOffset)))
         : 0;
 
-      if (!timetableSlotId || !courseCode || !courseTitle || !day || !scheduledStartTime) {
+      if (!timetableSlotId || !courseCode || !courseTitle || (!demoMode && (!day || !scheduledStartTime))) {
         res.status(400).json({
           code: 'INVALID_PAYLOAD',
           error: 'Missing required timetable lecture details (slot, course, day, or start time).',
-        });
-        return;
-      }
-
-      const startMinutes = parseWallClockMinutes(scheduledStartTime);
-      const endMinutes = parseWallClockMinutes(scheduledEndTime) ?? (startMinutes !== null ? startMinutes + 60 : null);
-      if (startMinutes === null || endMinutes === null) {
-        res.status(400).json({
-          code: 'INVALID_TIME',
-          error: 'Invalid scheduled lecture start or end time format.',
         });
         return;
       }
@@ -399,95 +473,132 @@ async function startServer() {
       const localWeekday = WEEKDAYS[localPseudoDate.getUTCDay()];
       const localDateIso = `${localYear}-${String(localMonth + 1).padStart(2, '0')}-${String(localDateNum).padStart(2, '0')}`;
 
-      if (localWeekday.toLowerCase() !== day.toLowerCase()) {
-        res.status(403).json({
-          code: 'WRONG_DAY',
-          error: `This lecture is scheduled for ${day}, not today (${localWeekday}). QR attendance can only be launched during today's assigned lecture.`,
-          serverNowMs,
-        });
-        return;
-      }
+      let qrWindowCloseMs: number;
+      let resolvedStartTime = scheduledStartTime;
+      let resolvedEndTime = scheduledEndTime;
+      let resolvedTimeRange = scheduledTimeRange;
+      const resolvedDay = day || localWeekday;
 
-      const startHour = Math.floor(startMinutes / 60);
-      const startMin = startMinutes % 60;
+      if (demoMode) {
+        // Demo QR for checking any timeslot: strictly valid for 10 minutes from generation click
+        qrWindowCloseMs = serverNowMs + QR_MAX_SESSION_MS;
+        const nowLocalMin = localPseudoDate.getUTCHours() * 60 + localPseudoDate.getUTCMinutes();
+        const endDemoMin = (nowLocalMin + Math.round(QR_MAX_SESSION_MS / 60_000)) % 1440;
+        const startHH = String(Math.floor(nowLocalMin / 60)).padStart(2, '0');
+        const startMM = String(nowLocalMin % 60).padStart(2, '0');
+        const endHH = String(Math.floor(endDemoMin / 60)).padStart(2, '0');
+        const endMM = String(endDemoMin % 60).padStart(2, '0');
+        if (!resolvedStartTime) resolvedStartTime = `${startHH}:${startMM}`;
+        if (!resolvedEndTime) resolvedEndTime = `${endHH}:${endMM}`;
+        resolvedTimeRange = resolvedTimeRange
+          ? `${resolvedTimeRange} (Demo 10m)`
+          : `${formatMinutes12h(nowLocalMin)} - ${formatMinutes12h(endDemoMin)} (Demo)`;
+      } else {
+        const startMinutes = parseWallClockMinutes(scheduledStartTime);
+        const endMinutes = parseWallClockMinutes(scheduledEndTime) ?? (startMinutes !== null ? startMinutes + 60 : null);
+        if (startMinutes === null || endMinutes === null) {
+          res.status(400).json({
+            code: 'INVALID_TIME',
+            error: 'Invalid scheduled lecture start or end time format.',
+          });
+          return;
+        }
 
-      const scheduledStartMs =
-        Date.UTC(localYear, localMonth, localDateNum, startHour, startMin, 0, 0) + tzOffsetMinutes * 60_000;
-      const unlockAtMs = scheduledStartMs + QR_POST_START_LOCK_MS;
-      const qrWindowCloseMs = scheduledStartMs + QR_MAX_SESSION_MS;
-      const qrStartLabel = formatMinutes12h(startMinutes);
-      const qrEndLabel = formatMinutes12h(startMinutes + Math.round(QR_MAX_SESSION_MS / 60_000));
-
-      if (serverNowMs < unlockAtMs) {
-        const unlockInSeconds = Math.max(1, Math.ceil((unlockAtMs - serverNowMs) / 1000));
-        res.status(403).json({
-          code: 'TOO_EARLY',
-          error: `Lecture has not started yet. QR attendance opens at ${qrStartLabel} until ${qrEndLabel} (${unlockInSeconds}s remaining).`,
-          unlockAtMs,
-          unlockInSeconds,
-          scheduledStartMs,
-          serverNowMs,
-        });
-        return;
-      }
-
-      if (serverNowMs >= qrWindowCloseMs) {
-        res.status(403).json({
-          code: 'QR_WINDOW_CLOSED',
-          error: `The 10-minute QR attendance window (${qrStartLabel} – ${qrEndLabel}) has closed. Attendance can no longer be marked for this lecture.`,
-          serverNowMs,
-        });
-        return;
-      }
-
-      // Check if faculty already has an active non-closed session for the same timetable slot today
-      for (const existing of activeQRSessions.values()) {
-        computeSessionLifecycle(existing, serverNowMs);
-        if (
-          existing.timetableSlotId === timetableSlotId &&
-          existing.date === localDateIso &&
-          existing.facultyUid === user.uid &&
-          existing.status !== 'closed'
-        ) {
-          const tokenInfo = getOrMintWindowToken(existing, serverNowMs);
-          const lifecycle = computeSessionLifecycle(existing, serverNowMs);
-          res.json({
-            reused: true,
-            session: {
-              id: existing.id,
-              timetableSlotId: existing.timetableSlotId,
-              facultyUid: existing.facultyUid,
-              facultyId: existing.facultyId,
-              facultyName: existing.facultyName,
-              facultyEmail: existing.facultyEmail,
-              department: existing.department,
-              courseCode: existing.courseCode,
-              courseTitle: existing.courseTitle,
-              program: existing.program,
-              semester: existing.semester,
-              batch: existing.batch,
-              room: existing.room,
-              day: existing.day,
-              date: existing.date,
-              scheduledTimeRange: existing.scheduledTimeRange,
-              scheduledStartTime: existing.scheduledStartTime,
-              scheduledEndTime: existing.scheduledEndTime,
-              openedAtMs: existing.openedAtMs,
-              submissionDeadlineMs: existing.submissionDeadlineMs,
-              expiresAtMs: existing.expiresAtMs,
-              status: lifecycle.status,
-              autoAbsentsFinalized: existing.autoAbsentsFinalized,
-              eligibleStudents: existing.eligibleStudents,
-              eligibleCount: existing.eligibleStudents.length,
-              presentCount: lifecycle.presentCount,
-              absentCount: lifecycle.absentCount,
-              createdAt: new Date(existing.openedAtMs).toISOString(),
-            },
-            ...tokenInfo,
-            ...lifecycle,
+        if (localWeekday.toLowerCase() !== day.toLowerCase()) {
+          res.status(403).json({
+            code: 'WRONG_DAY',
+            error: `This lecture is scheduled for ${day}, not today (${localWeekday}). QR attendance can only be launched during today's assigned lecture.`,
             serverNowMs,
           });
           return;
+        }
+
+        const startHour = Math.floor(startMinutes / 60);
+        const startMin = startMinutes % 60;
+
+        const scheduledStartMs =
+          Date.UTC(localYear, localMonth, localDateNum, startHour, startMin, 0, 0) + tzOffsetMinutes * 60_000;
+        const unlockAtMs = scheduledStartMs + QR_POST_START_LOCK_MS;
+        qrWindowCloseMs = scheduledStartMs + QR_MAX_SESSION_MS;
+        const qrStartLabel = formatMinutes12h(startMinutes);
+        const qrEndLabel = formatMinutes12h(startMinutes + Math.round(QR_MAX_SESSION_MS / 60_000));
+
+        if (serverNowMs < unlockAtMs) {
+          const unlockInSeconds = Math.max(1, Math.ceil((unlockAtMs - serverNowMs) / 1000));
+          res.status(403).json({
+            code: 'TOO_EARLY',
+            error: `Lecture has not started yet. QR attendance opens at ${qrStartLabel} until ${qrEndLabel} (${unlockInSeconds}s remaining).`,
+            unlockAtMs,
+            unlockInSeconds,
+            scheduledStartMs,
+            serverNowMs,
+          });
+          return;
+        }
+
+        if (serverNowMs >= qrWindowCloseMs) {
+          res.status(403).json({
+            code: 'QR_WINDOW_CLOSED',
+            error: `The 10-minute QR attendance window (${qrStartLabel} – ${qrEndLabel}) has closed. Attendance can no longer be marked for this lecture.`,
+            serverNowMs,
+          });
+          return;
+        }
+      }
+
+      // Check if faculty already has an active non-closed session for the same timetable slot today (non-demo only)
+      if (!demoMode) {
+        for (const existing of activeQRSessions.values()) {
+          computeSessionLifecycle(existing, serverNowMs);
+          if (
+            !existing.isDemo &&
+            existing.timetableSlotId === timetableSlotId &&
+            existing.date === localDateIso &&
+            existing.facultyUid === user.uid &&
+            existing.status !== 'closed'
+          ) {
+            const tokenInfo = getOrMintWindowToken(existing, serverNowMs);
+            const lifecycle = computeSessionLifecycle(existing, serverNowMs);
+            res.json({
+              reused: true,
+              session: {
+                id: existing.id,
+                timetableSlotId: existing.timetableSlotId,
+                facultyUid: existing.facultyUid,
+                facultyId: existing.facultyId,
+                facultyName: existing.facultyName,
+                facultyEmail: existing.facultyEmail,
+                department: existing.department,
+                courseCode: existing.courseCode,
+                courseTitle: existing.courseTitle,
+                program: existing.program,
+                semester: existing.semester,
+                batch: existing.batch,
+                room: existing.room,
+                day: existing.day,
+                date: existing.date,
+                scheduledTimeRange: existing.scheduledTimeRange,
+                scheduledStartTime: existing.scheduledStartTime,
+                scheduledEndTime: existing.scheduledEndTime,
+                openedAtMs: existing.openedAtMs,
+                submissionDeadlineMs: existing.submissionDeadlineMs,
+                expiresAtMs: existing.expiresAtMs,
+                status: lifecycle.status,
+                autoAbsentsFinalized: existing.autoAbsentsFinalized,
+                isDemo: Boolean(existing.isDemo),
+                eligibleStudents: existing.eligibleStudents,
+                eligibleCount: existing.eligibleStudents.length,
+                presentCount: lifecycle.presentCount,
+                absentCount: lifecycle.absentCount,
+                createdAt: new Date(existing.openedAtMs).toISOString(),
+              },
+              verifiedRecords: existing.verifiedRecords,
+              ...tokenInfo,
+              ...lifecycle,
+              serverNowMs,
+            });
+            return;
+          }
         }
       }
 
@@ -506,9 +617,9 @@ async function startServer() {
         }))
         .filter((s: ServerEligibleStudent) => s.studentId.length > 0 && s.studentName.length > 0);
 
-      const sessionId = `QRS-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+      const sessionId = `${demoMode ? 'QRDEMO' : 'QRS'}-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
       const openedAtMs = serverNowMs;
-      // Anchor deadline strictly to scheduledStartMs + 10 minutes (e.g., 11:45 AM -> 11:55 AM)
+      // Anchor deadline strictly to qrWindowCloseMs (scheduledStartMs + 10m for live lectures, or serverNowMs + 10m for Demo QR)
       const submissionDeadlineMs = qrWindowCloseMs;
       const expiresAtMs = qrWindowCloseMs;
       const sessionSecret = hmacHex(QR_MASTER_SECRET, `${sessionId}|${user.uid}|${openedAtMs}`);
@@ -528,21 +639,25 @@ async function startServer() {
         semester,
         batch,
         room,
-        day,
+        day: resolvedDay,
         date: localDateIso,
-        scheduledTimeRange: scheduledTimeRange || `${scheduledStartTime} - ${scheduledEndTime}`,
-        scheduledStartTime,
-        scheduledEndTime,
+        scheduledTimeRange: resolvedTimeRange || `${resolvedStartTime} - ${resolvedEndTime}`,
+        scheduledStartTime: resolvedStartTime,
+        scheduledEndTime: resolvedEndTime,
         openedAtMs,
         submissionDeadlineMs,
         expiresAtMs,
         status: 'accepting',
         autoAbsentsFinalized: false,
+        isDemo: demoMode,
         eligibleStudents,
         windowNonces: new Map(),
         markedStudentKeys: new Set(),
+        markedEnrollmentKeys: new Set(),
         markedUids: new Set(),
+        markedDeviceIds: new Set(),
         autoAbsentStudentKeys: new Set(),
+        verifiedRecords: [],
       };
 
       activeQRSessions.set(sessionId, session);
@@ -575,12 +690,14 @@ async function startServer() {
           expiresAtMs: session.expiresAtMs,
           status: lifecycle.status,
           autoAbsentsFinalized: false,
+          isDemo: demoMode,
           eligibleStudents: session.eligibleStudents,
           eligibleCount: session.eligibleStudents.length,
           presentCount: 0,
           absentCount: 0,
           createdAt: new Date(openedAtMs).toISOString(),
         },
+        verifiedRecords: [],
         ...tokenInfo,
         ...lifecycle,
         serverNowMs,
@@ -594,7 +711,7 @@ async function startServer() {
   // Rotate and fetch the active 5-second HMAC-signed QR token (owning Faculty/Director/Admin only)
   app.post('/api/qr-attendance/session/token', async (req, res) => {
     try {
-      const user = await verifyFirebaseIdToken(req.headers.authorization);
+      const user = await verifyFirebaseIdToken(extractFirebaseTokenFromRequest(req));
       if (!user) {
         res.status(401).json({ code: 'UNAUTHORIZED', error: 'Authentication required.' });
         return;
@@ -619,6 +736,7 @@ async function startServer() {
         res.status(410).json({
           code: 'SESSION_EXPIRED',
           error: 'The 10-minute QR attendance window has closed.',
+          verifiedRecords: session.verifiedRecords,
           ...lifecycle,
           serverNowMs,
         });
@@ -628,6 +746,7 @@ async function startServer() {
       const tokenInfo = getOrMintWindowToken(session, serverNowMs);
       res.json({
         sessionId: session.id,
+        verifiedRecords: session.verifiedRecords,
         ...tokenInfo,
         ...lifecycle,
         serverNowMs,
@@ -638,15 +757,9 @@ async function startServer() {
     }
   });
 
-  // Live session status & metadata for Student Verification page and Faculty monitor
+  // Public live session metadata for Student QR Verification page (no login required; returns lecture info only, never student roster PII)
   app.get('/api/qr-attendance/session/:sessionId/status', async (req, res) => {
     try {
-      const user = await verifyFirebaseIdToken(req.headers.authorization);
-      if (!user) {
-        res.status(401).json({ code: 'UNAUTHORIZED', error: 'Please sign in to your ERP account first.' });
-        return;
-      }
-
       const sessionId = String(req.params.sessionId || '').trim();
       const session = activeQRSessions.get(sessionId);
       const serverNowMs = Date.now();
@@ -691,33 +804,54 @@ async function startServer() {
     }
   });
 
-  // Student QR Verification & Atomic Duplicate/Replay/Timeout Enforcement
+  // Authenticated Student QR Verification (Requires ERP login! Enforces 10-min lecture window, rotating HMAC token, and duplicate/device blocking)
   app.post('/api/qr-attendance/session/verify', async (req, res) => {
     try {
-      const user = await verifyFirebaseIdToken(req.headers.authorization);
+      const rawToken = extractFirebaseTokenFromRequest(req);
+      const user = await verifyFirebaseIdToken(rawToken);
       if (!user) {
         res.status(401).json({
           code: 'UNAUTHORIZED',
-          error: 'Please sign in with your verified student ERP account before submitting attendance.',
+          error: 'Please log in to your OmniCampus ERP student account before marking attendance.',
+          serverNowMs: Date.now(),
         });
         return;
       }
 
       const body = req.body || {};
-      const sessionId = String(body.sessionId || '').trim();
-      const token = String(body.token || '').trim();
-      const studentId = String(body.studentId || '').trim();
-      const enrollmentNo = String(body.enrollmentNo || '').trim();
-      const studentName = String(body.studentName || user.name || '').trim();
-      const studentDepartment = String(body.department || '').trim();
-      const role = String(body.role || '').trim();
+      const sessionId = String(body.sessionId || '').trim().slice(0, 128);
+      const token = String(body.token || '').trim().slice(0, 200);
+      const studentId = String(body.studentId || '').trim().slice(0, 128);
+      const enrollmentNo = String(body.enrollmentNo || '').trim().slice(0, 64);
+      const studentName = String(body.studentName || user.name || '').trim().slice(0, 120);
+      const studentEmail = String(body.studentEmail || user.email || '').trim().toLowerCase().slice(0, 160);
+      const studentDepartment = String(body.department || '').trim().slice(0, 120);
+      const deviceId = String(body.deviceId || '').trim().slice(0, 128);
 
       const serverNowMs = Date.now();
 
-      if (role && role !== 'Student') {
-        res.status(403).json({
-          code: 'UNAUTHORIZED_ROLE',
-          error: 'Only authenticated Student accounts can mark attendance via student QR verification.',
+      if (!sessionId || !token) {
+        res.status(400).json({
+          code: 'INVALID_PAYLOAD',
+          error: 'Missing QR session or security token. Please scan the live QR code again.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      if (!enrollmentNo || enrollmentNo.length < 2) {
+        res.status(400).json({
+          code: 'MISSING_STUDENT_DETAILS',
+          error: 'Please enter your Enrollment / Roll Number to mark attendance.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      if (!studentName || studentName.length < 2) {
+        res.status(400).json({
+          code: 'MISSING_STUDENT_DETAILS',
+          error: 'Please enter your full name to mark attendance.',
           serverNowMs,
         });
         return;
@@ -769,14 +903,11 @@ async function startServer() {
       }
 
       const currentWindow = Math.floor(serverNowMs / QR_ROTATION_MS);
-      const msIntoCurrentWindow = serverNowMs - currentWindow * QR_ROTATION_MS;
-      const isCurrentWindow = windowIndex === currentWindow;
-      const isWithinGraceWindow = windowIndex === currentWindow - 1 && msIntoCurrentWindow <= QR_GRACE_MS;
-
-      if (!isCurrentWindow && !isWithinGraceWindow) {
+      const windowDelta = currentWindow - windowIndex;
+      if (windowDelta < -1 || windowDelta > QR_SCAN_VALIDITY_WINDOWS) {
         res.status(403).json({
           code: 'TOKEN_EXPIRED',
-          error: 'This QR code has expired (codes rotate every 5 seconds). Screenshots and reused QR links are blocked — please scan the live screen.',
+          error: 'This QR code has expired. Reused screenshots and stale links are blocked — please scan the live screen.',
           serverNowMs,
         });
         return;
@@ -786,7 +917,7 @@ async function startServer() {
       if (!expectedNonce || !safeEqualHex(expectedNonce, nonce)) {
         res.status(403).json({
           code: 'TOKEN_REPLAY_OR_FORGED',
-          error: 'QR token verification failed. Please scan the current live QR displayed in class.',
+          error: 'QR token verification failed or expired. Please scan the live QR displayed in class.',
           serverNowMs,
         });
         return;
@@ -802,40 +933,52 @@ async function startServer() {
         return;
       }
 
-      // Verify student enrollment against session's eligible roster (when roster is populated)
+      // Match against session's official ERP roster when possible so records link directly to student profiles
+      const normEnrollInput = normalizeEnrollmentKey(enrollmentNo);
+      const normNameInput = studentName.trim().toLowerCase();
+
       let matchedStudent: ServerEligibleStudent | undefined;
       if (session.eligibleStudents.length > 0) {
         matchedStudent = session.eligibleStudents.find(
           (s) =>
             (studentId && s.studentId.toLowerCase() === studentId.toLowerCase()) ||
-            (enrollmentNo && s.enrollmentNo.toLowerCase() === enrollmentNo.toLowerCase()) ||
-            (user.email && s.email && s.email.toLowerCase() === user.email.toLowerCase())
+            (normEnrollInput && normalizeEnrollmentKey(s.enrollmentNo) === normEnrollInput) ||
+            (studentEmail && s.email && s.email.toLowerCase() === studentEmail) ||
+            (normNameInput && s.studentName.trim().toLowerCase() === normNameInput)
         );
-        if (!matchedStudent) {
-          res.status(403).json({
-            code: 'NOT_ENROLLED',
-            error: `Your ERP account (${enrollmentNo || user.email}) is not enrolled in ${session.courseCode} (${session.batch}).`,
-            serverNowMs,
-          });
-          return;
-        }
       }
 
+      const safeSlug = normEnrollInput || crypto.createHash('sha256').update(normNameInput).digest('hex').slice(0, 10);
       const resolvedStudent: ServerEligibleStudent = matchedStudent || {
-        studentId: studentId || user.uid,
-        enrollmentNo: enrollmentNo || user.email,
-        studentName: studentName || user.email || 'Student',
-        email: user.email,
+        studentId: studentId || user?.uid || `qrstd-${safeSlug}`,
+        enrollmentNo: enrollmentNo.toUpperCase(),
+        studentName,
+        email: studentEmail,
         department: studentDepartment || session.department,
         program: session.program,
         semester: session.semester,
       };
 
       const studentKey = normalizeStudentKey(resolvedStudent);
-      if (session.markedStudentKeys.has(studentKey) || session.markedUids.has(user.uid)) {
+      const resolvedEnrollKey = normalizeEnrollmentKey(resolvedStudent.enrollmentNo);
+
+      if (
+        session.markedStudentKeys.has(studentKey) ||
+        (resolvedEnrollKey && session.markedEnrollmentKeys.has(resolvedEnrollKey)) ||
+        (user?.uid && session.markedUids.has(user.uid))
+      ) {
         res.status(409).json({
           code: 'DUPLICATE_SCAN',
-          error: 'Your attendance has already been permanently recorded for this lecture. Duplicate scans are blocked.',
+          error: 'Attendance has already been permanently recorded for this student in this lecture. Duplicate scans are blocked.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      if (deviceId && session.markedDeviceIds.has(deviceId)) {
+        res.status(409).json({
+          code: 'DUPLICATE_SCAN',
+          error: 'Attendance has already been submitted from this device for this lecture. Only one submission per device is permitted.',
           serverNowMs,
         });
         return;
@@ -843,22 +986,32 @@ async function startServer() {
 
       // Atomically commit presence in server memory
       session.markedStudentKeys.add(studentKey);
-      session.markedUids.add(user.uid);
+      if (resolvedEnrollKey) {
+        session.markedEnrollmentKeys.add(resolvedEnrollKey);
+      }
+      if (user?.uid) {
+        session.markedUids.add(user.uid);
+      }
+      if (deviceId) {
+        session.markedDeviceIds.add(deviceId);
+      }
 
       const verificationSignature = hmacHex(
         QR_MASTER_SECRET,
         `${session.id}|${resolvedStudent.studentId}|Present|${serverNowMs}|${windowIndex}`
       ).slice(0, 32);
 
-      const updatedLifecycle = computeSessionLifecycle(session, serverNowMs);
-
-      res.json({
-        ok: true,
-        recordId: `${session.id}__${resolvedStudent.studentId}`,
+      const recordId = `${session.id}__${resolvedStudent.studentId}`;
+      const markedAtIso = new Date(serverNowMs).toISOString();
+      const verifiedRecord: ServerVerifiedAttendanceRecord = {
+        id: recordId,
         sessionId: session.id,
         timetableSlotId: session.timetableSlotId,
-        student: resolvedStudent,
-        studentUid: user.uid,
+        studentId: resolvedStudent.studentId,
+        studentUid: user?.uid || undefined,
+        enrollmentNo: resolvedStudent.enrollmentNo,
+        studentName: resolvedStudent.studentName,
+        studentEmail: resolvedStudent.email || '',
         facultyId: session.facultyId,
         facultyUid: session.facultyUid,
         facultyName: session.facultyName,
@@ -875,7 +1028,39 @@ async function startServer() {
         status: 'Present',
         markedMethod: 'QR_SCAN',
         serverTimestampMs: serverNowMs,
-        markedAtIso: new Date(serverNowMs).toISOString(),
+        markedAtIso,
+        tokenWindowIndex: windowIndex,
+        verificationSignature,
+        immutable: true,
+      };
+      session.verifiedRecords.push(verifiedRecord);
+
+      const updatedLifecycle = computeSessionLifecycle(session, serverNowMs);
+
+      res.json({
+        ok: true,
+        recordId,
+        sessionId: session.id,
+        timetableSlotId: session.timetableSlotId,
+        student: resolvedStudent,
+        studentUid: user?.uid || '',
+        facultyId: session.facultyId,
+        facultyUid: session.facultyUid,
+        facultyName: session.facultyName,
+        department: session.department,
+        courseCode: session.courseCode,
+        courseTitle: session.courseTitle,
+        lectureLabel: verifiedRecord.lectureLabel,
+        program: session.program,
+        semester: session.semester,
+        batch: session.batch,
+        room: session.room,
+        date: session.date,
+        timeSlot: session.scheduledTimeRange,
+        status: 'Present',
+        markedMethod: 'QR_SCAN',
+        serverTimestampMs: serverNowMs,
+        markedAtIso,
         tokenWindowIndex: windowIndex,
         verificationSignature,
         immutable: true,
@@ -887,10 +1072,271 @@ async function startServer() {
     }
   });
 
-  // Finalize Auto-Absents after 5-min submission deadline and/or Close Session
+  // Cross-Container Authenticated Student Verification (handles Faculty on ais-dev-* -> Student on ais-pre-* via Cloud Firestore session)
+  app.post('/api/qr-attendance/session/verify-firestore', async (req, res) => {
+    try {
+      const user = await verifyFirebaseIdToken(extractFirebaseTokenFromRequest(req));
+      if (!user) {
+        res.status(401).json({
+          code: 'UNAUTHORIZED',
+          error: 'Please log in to your OmniCampus ERP student account before marking attendance.',
+          serverNowMs: Date.now(),
+        });
+        return;
+      }
+
+      const body = req.body || {};
+      const sessionId = String(body.sessionId || '').trim().slice(0, 128);
+      const token = String(body.token || '').trim().slice(0, 200);
+      const studentId = String(body.studentId || '').trim().slice(0, 128);
+      const enrollmentNo = String(body.enrollmentNo || '').trim().slice(0, 64);
+      const studentName = String(body.studentName || user.name || '').trim().slice(0, 120);
+      const studentEmail = String(body.studentEmail || user.email || '').trim().toLowerCase().slice(0, 160);
+      const studentDepartment = String(body.department || '').trim().slice(0, 120);
+      const deviceId = String(body.deviceId || '').trim().slice(0, 128);
+      const fsSession = (body.session || {}) as Record<string, unknown>;
+
+      const serverNowMs = Date.now();
+
+      if (!sessionId || !token || String(fsSession.id || '').trim() !== sessionId) {
+        res.status(400).json({
+          code: 'INVALID_PAYLOAD',
+          error: 'Missing or mismatched QR attendance session metadata. Please scan the live QR code again.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      if (!enrollmentNo || enrollmentNo.length < 2 || !studentName || studentName.length < 2) {
+        res.status(400).json({
+          code: 'MISSING_STUDENT_DETAILS',
+          error: 'Your student profile name and enrollment number are required to mark attendance.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      const openedAtMs = Number(fsSession.openedAtMs);
+      const submissionDeadlineMs = Number(fsSession.submissionDeadlineMs);
+      const expiresAtMs = Number(fsSession.expiresAtMs);
+      const sessionStatus = String(fsSession.status || '').trim();
+
+      if (
+        !Number.isFinite(openedAtMs) ||
+        !Number.isFinite(submissionDeadlineMs) ||
+        !Number.isFinite(expiresAtMs) ||
+        expiresAtMs <= openedAtMs ||
+        expiresAtMs - openedAtMs > QR_MAX_SESSION_MS + 60_000
+      ) {
+        res.status(400).json({
+          code: 'INVALID_SESSION_WINDOW',
+          error: 'Invalid attendance session window. Please scan a freshly generated QR code.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      if (sessionStatus !== 'accepting' || serverNowMs >= expiresAtMs || serverNowMs > submissionDeadlineMs) {
+        res.status(403).json({
+          code: 'DEADLINE_EXPIRED',
+          error: 'The 10-minute attendance window has closed. No student can mark attendance now.',
+          serverNowMs,
+          submissionRemainingSec: 0,
+          sessionRemainingSec: 0,
+        });
+        return;
+      }
+
+      // Validate rotating token format: v1.<windowIndex>.<12-hex-nonce>.<24-hex-sig>
+      const tokenParts = token.split('.');
+      if (tokenParts.length !== 4 || tokenParts[0] !== 'v1') {
+        res.status(403).json({
+          code: 'INVALID_TOKEN',
+          error: 'Invalid QR security token. Please scan the live QR code displayed by your faculty.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      const windowIndex = Number(tokenParts[1]);
+      const nonce = tokenParts[2];
+      const providedSig = tokenParts[3];
+
+      if (
+        !Number.isInteger(windowIndex) ||
+        !/^[a-f0-9]{12}$/i.test(nonce) ||
+        !/^[a-f0-9]{24}$/i.test(providedSig)
+      ) {
+        res.status(403).json({
+          code: 'INVALID_TOKEN',
+          error: 'Malformed QR security token. Please rescan the active QR code.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      const tokenIssuedAtMs = windowIndex * QR_ROTATION_MS;
+      const currentWindow = Math.floor(serverNowMs / QR_ROTATION_MS);
+      const windowDelta = currentWindow - windowIndex;
+      if (
+        windowDelta < -2 ||
+        windowDelta > QR_SCAN_VALIDITY_WINDOWS ||
+        tokenIssuedAtMs < openedAtMs - 15_000 ||
+        tokenIssuedAtMs > expiresAtMs + 5_000
+      ) {
+        res.status(403).json({
+          code: 'TOKEN_EXPIRED',
+          error: 'This QR code has expired or does not belong to the active lecture window. Please scan the live screen.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      const department = String(fsSession.department || studentDepartment || 'General').trim();
+      const courseCode = String(fsSession.courseCode || 'LECTURE').trim();
+      const courseTitle = String(fsSession.courseTitle || 'Class Attendance').trim();
+      const facultyId = String(fsSession.facultyId || '').trim();
+      const facultyUid = String(fsSession.facultyUid || '').trim();
+      const facultyName = String(fsSession.facultyName || 'Faculty').trim();
+      const timetableSlotId = String(fsSession.timetableSlotId || '').trim();
+      const program = fsSession.program ? String(fsSession.program).trim() : undefined;
+      const semester = typeof fsSession.semester === 'number' ? fsSession.semester : Number(fsSession.semester) || undefined;
+      const batch = String(fsSession.batch || 'General').trim();
+      const room = String(fsSession.room || 'TBA').trim();
+      const date = String(fsSession.date || new Date(serverNowMs).toISOString().split('T')[0]).trim();
+      const scheduledTimeRange = String(fsSession.scheduledTimeRange || '').trim();
+
+      const rawEligible = Array.isArray(fsSession.eligibleStudents) ? fsSession.eligibleStudents : [];
+      const eligibleStudents: ServerEligibleStudent[] = rawEligible
+        .slice(0, 500)
+        .map((s: Record<string, unknown>) => ({
+          studentId: String(s?.studentId || '').trim(),
+          enrollmentNo: String(s?.enrollmentNo || '').trim(),
+          studentName: String(s?.studentName || '').trim(),
+          email: String(s?.email || '').trim().toLowerCase(),
+          department: String(s?.department || department).trim(),
+          program: s?.program ? String(s.program).trim() : undefined,
+          semester: typeof s?.semester === 'number' ? s.semester : Number(s?.semester) || undefined,
+          section: s?.section ? String(s.section).trim() : undefined,
+        }))
+        .filter((s: ServerEligibleStudent) => s.studentId.length > 0 && s.studentName.length > 0);
+
+      const normEnrollInput = normalizeEnrollmentKey(enrollmentNo);
+      const normNameInput = studentName.trim().toLowerCase();
+
+      const matchedStudent = eligibleStudents.find(
+        (s) =>
+          (studentId && s.studentId.toLowerCase() === studentId.toLowerCase()) ||
+          (normEnrollInput && normalizeEnrollmentKey(s.enrollmentNo) === normEnrollInput) ||
+          (studentEmail && s.email && s.email.toLowerCase() === studentEmail) ||
+          (normNameInput && s.studentName.trim().toLowerCase() === normNameInput)
+      );
+
+      const safeSlug = normEnrollInput || crypto.createHash('sha256').update(user.uid).digest('hex').slice(0, 10);
+      const resolvedStudent: ServerEligibleStudent = matchedStudent || {
+        studentId: studentId || user.uid || `qrstd-${safeSlug}`,
+        enrollmentNo: enrollmentNo.toUpperCase(),
+        studentName,
+        email: studentEmail,
+        department: studentDepartment || department,
+        program,
+        semester,
+      };
+
+      let guard = crossContainerSessionGuards.get(sessionId);
+      if (!guard) {
+        guard = {
+          studentKeys: new Set(),
+          enrollmentKeys: new Set(),
+          uids: new Set(),
+          deviceIds: new Set(),
+          expiresAtMs,
+        };
+        crossContainerSessionGuards.set(sessionId, guard);
+      }
+
+      const studentKey = normalizeStudentKey(resolvedStudent);
+      const resolvedEnrollKey = normalizeEnrollmentKey(resolvedStudent.enrollmentNo);
+
+      if (
+        guard.studentKeys.has(studentKey) ||
+        (resolvedEnrollKey && guard.enrollmentKeys.has(resolvedEnrollKey)) ||
+        guard.uids.has(user.uid)
+      ) {
+        res.status(409).json({
+          code: 'DUPLICATE_SCAN',
+          error: 'Attendance has already been permanently recorded for your account in this lecture.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      if (deviceId && guard.deviceIds.has(deviceId)) {
+        res.status(409).json({
+          code: 'DUPLICATE_SCAN',
+          error: 'Attendance has already been submitted from this device for this lecture.',
+          serverNowMs,
+        });
+        return;
+      }
+
+      guard.studentKeys.add(studentKey);
+      if (resolvedEnrollKey) guard.enrollmentKeys.add(resolvedEnrollKey);
+      guard.uids.add(user.uid);
+      if (deviceId) guard.deviceIds.add(deviceId);
+
+      const verificationSignature = hmacHex(
+        QR_MASTER_SECRET,
+        `${sessionId}|${resolvedStudent.studentId}|Present|${serverNowMs}|${windowIndex}`
+      ).slice(0, 32);
+
+      const recordId = `${sessionId}__${resolvedStudent.studentId}`;
+      const markedAtIso = new Date(serverNowMs).toISOString();
+      const submissionRemainingSec = Math.max(0, Math.ceil((submissionDeadlineMs - serverNowMs) / 1000));
+      const sessionRemainingSec = Math.max(0, Math.ceil((expiresAtMs - serverNowMs) / 1000));
+
+      res.json({
+        ok: true,
+        recordId,
+        sessionId,
+        timetableSlotId,
+        student: resolvedStudent,
+        studentUid: user.uid,
+        facultyId,
+        facultyUid,
+        facultyName,
+        department,
+        courseCode,
+        courseTitle,
+        lectureLabel: `${courseCode} • ${scheduledTimeRange}`,
+        program,
+        semester,
+        batch,
+        room,
+        date,
+        timeSlot: scheduledTimeRange,
+        status: 'Present',
+        markedMethod: 'QR_SCAN',
+        serverTimestampMs: serverNowMs,
+        markedAtIso,
+        tokenWindowIndex: windowIndex,
+        verificationSignature,
+        immutable: true,
+        submissionRemainingSec,
+        sessionRemainingSec,
+        presentCount: guard.studentKeys.size,
+        eligibleCount: eligibleStudents.length,
+      });
+    } catch (err) {
+      console.error('[QR Attendance Firestore Verify Error]:', err);
+      res.status(500).json({ code: 'SERVER_ERROR', error: 'Failed to verify attendance submission.' });
+    }
+  });
+
+  // Finalize Auto-Absents after 10-min attendance window and/or Close Session
   app.post('/api/qr-attendance/session/close', async (req, res) => {
     try {
-      const user = await verifyFirebaseIdToken(req.headers.authorization);
+      const user = await verifyFirebaseIdToken(extractFirebaseTokenFromRequest(req));
       if (!user) {
         res.status(401).json({ code: 'UNAUTHORIZED', error: 'Authentication required.' });
         return;
@@ -935,6 +1381,7 @@ async function startServer() {
           sessionId,
           status: mode === 'close_session' ? 'closed' : 'submission_closed',
           serverTimestampMs: serverNowMs,
+          verifiedRecords: [],
           absentReceipts,
         });
         return;
@@ -979,9 +1426,11 @@ async function startServer() {
       if (!session.autoAbsentsFinalized) {
         for (const student of session.eligibleStudents) {
           const key = normalizeStudentKey(student);
+          const enrollKey = normalizeEnrollmentKey(student.enrollmentNo);
           if (
             !key ||
             session.markedStudentKeys.has(key) ||
+            (enrollKey && session.markedEnrollmentKeys.has(enrollKey)) ||
             session.autoAbsentStudentKeys.has(key) ||
             alreadyRecordedIds.has(student.studentId.toLowerCase()) ||
             alreadyRecordedIds.has(key)
@@ -1011,6 +1460,7 @@ async function startServer() {
         sessionId: session.id,
         serverTimestampMs: serverNowMs,
         closedAtMs: session.closedAtMs,
+        verifiedRecords: session.verifiedRecords,
         absentReceipts,
         ...lifecycle,
       });

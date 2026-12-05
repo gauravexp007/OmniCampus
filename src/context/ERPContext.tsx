@@ -42,8 +42,9 @@ import {
   generateStudentEnrollmentNo,
 } from '../services/studentOnboardingService';
 import { loginProfiles } from '../data/mockData';
-import { auth, db } from '../lib/firebase';
+import { auth, db, ensureFreshFirebaseToken } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils/authHelpers';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   getSketchAvatar,
@@ -427,12 +428,12 @@ export const ROLE_ALLOWED_MODULES: Record<UserRole, ERPModuleId[]> = {
 
 export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ColorThemeId>(() => {
-    const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME) as ColorThemeId;
+    const savedTheme = safeStorageGet(STORAGE_KEYS.THEME) as ColorThemeId | null;
     return savedTheme && COLOR_THEMES.some((t) => t.id === savedTheme) ? savedTheme : 'starline';
   });
 
   const [isDarkMode, setIsDarkModeState] = useState<boolean>(() => {
-    const saved = localStorage.getItem('erp_dark_mode');
+    const saved = safeStorageGet('erp_dark_mode');
     if (saved !== null) {
       return saved === 'true';
     }
@@ -443,7 +444,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [role, setRoleState] = useState<UserRole>(() => {
-    const savedRole = localStorage.getItem(STORAGE_KEYS.ROLE) as UserRole;
+    const savedRole = safeStorageGet(STORAGE_KEYS.ROLE) as UserRole | null;
     return savedRole && loginProfiles[savedRole] ? savedRole : 'Admin';
   });
 
@@ -457,10 +458,21 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // User uploaded files collection
   const [userFiles, setUserFiles] = useState<UserUploadedFile[]>([]);
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state (with cross-browser safety timeout in case storage stalls)
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
+    let authResolved = false;
+    const authSafetyTimer = window.setTimeout(() => {
+      if (!authResolved) {
+        setIsAuthLoading(false);
+      }
+    }, 8000);
+
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (user) => {
+        authResolved = true;
+        window.clearTimeout(authSafetyTimer);
+        setFirebaseUser(user);
       if (user) {
         try {
           const userEmail = (user.email || '').trim().toLowerCase();
@@ -703,9 +715,21 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCustomProfile(null);
       }
       setIsAuthLoading(false);
-    });
+    },
+    (authErr) => {
+      authResolved = true;
+      window.clearTimeout(authSafetyTimer);
+      console.warn('Auth state listener notice:', authErr);
+      setFirebaseUser(null);
+      setCustomProfile(null);
+      setIsAuthLoading(false);
+    }
+    );
 
-    return () => unsubscribe();
+    return () => {
+      window.clearTimeout(authSafetyTimer);
+      unsubscribe();
+    };
   }, []);
 
   // Live listener on current user's profile doc so Admin approval unlocks Director/Faculty portals immediately
@@ -1002,7 +1026,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Apply theme to DOM document element
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem(STORAGE_KEYS.THEME, theme);
+    safeStorageSet(STORAGE_KEYS.THEME, theme);
   }, [theme]);
 
   const setTheme = (newTheme: ColorThemeId) => {
@@ -1021,7 +1045,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.documentElement.classList.remove('dark');
       document.documentElement.setAttribute('data-color-scheme', 'light');
     }
-    localStorage.setItem('erp_dark_mode', String(isDarkMode));
+    safeStorageSet('erp_dark_mode', String(isDarkMode));
   }, [isDarkMode]);
 
   const toggleDarkMode = () => {
@@ -1678,13 +1702,42 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Profile
   const currentUser = customProfile || loginProfiles[role] || loginProfiles.Admin;
 
-  // Helper for sanitized Firestore persistence so undefined fields never fail silently
+  // Helper for sanitized Firestore persistence with automatic Firebase ID token refresh retry
+  const isRetryableFirebaseAuthError = (err: unknown): boolean => {
+    const code = String((err as { code?: string })?.code || '').toLowerCase();
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    return (
+      code.includes('permission-denied') ||
+      code.includes('unauthenticated') ||
+      code.includes('unavailable') ||
+      code.includes('aborted') ||
+      msg.includes('permission') ||
+      msg.includes('unauthenticated') ||
+      msg.includes('token')
+    );
+  };
+
   const persistDoc = async (collectionName: string, docId: string, payload: Record<string, unknown>, merge = false) => {
     const clean = stripUndefinedDeep(payload);
+    const write = () => setDoc(doc(db, collectionName, docId), clean, merge ? { merge: true } : {});
     try {
-      await setDoc(doc(db, collectionName, docId), clean, merge ? { merge: true } : {});
+      await write();
       setLastSyncTime(new Date().toLocaleTimeString());
     } catch (err) {
+      if (auth.currentUser && isRetryableFirebaseAuthError(err)) {
+        try {
+          await ensureFreshFirebaseToken(true);
+          await write();
+          setLastSyncTime(new Date().toLocaleTimeString());
+          return;
+        } catch (retryErr) {
+          handleFirestoreError(
+            retryErr,
+            merge ? OperationType.UPDATE : OperationType.WRITE,
+            `${collectionName}/${docId}`
+          );
+        }
+      }
       handleFirestoreError(err, merge ? OperationType.UPDATE : OperationType.WRITE, `${collectionName}/${docId}`);
     }
   };
@@ -1694,6 +1747,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await deleteDoc(doc(db, collectionName, docId));
       setLastSyncTime(new Date().toLocaleTimeString());
     } catch (err) {
+      if (auth.currentUser && isRetryableFirebaseAuthError(err)) {
+        try {
+          await ensureFreshFirebaseToken(true);
+          await deleteDoc(doc(db, collectionName, docId));
+          setLastSyncTime(new Date().toLocaleTimeString());
+          return;
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.DELETE, `${collectionName}/${docId}`);
+        }
+      }
       handleFirestoreError(err, OperationType.DELETE, `${collectionName}/${docId}`);
     }
   };
@@ -1779,6 +1842,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveAdmissionFormConfig = async (config: AdmissionFormConfig) => {
+    await ensureFreshFirebaseToken(false);
     const now = new Date().toISOString();
     const safeFormId = String(config.formId || '').trim().slice(0, 200);
     const safeTitle = String(config.title || 'Student Admission Registration Form').trim().slice(0, 200);
@@ -1805,7 +1869,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdByEmail: config.createdByEmail
         ? String(config.createdByEmail).trim().slice(0, 160)
         : undefined,
-      createdByUid: String(firebaseUser?.uid || 'admin').slice(0, 128),
+      createdByUid: String(auth.currentUser?.uid || firebaseUser?.uid || 'admin').slice(0, 128),
       lastSyncedAt: config.lastSyncedAt ? String(config.lastSyncedAt).slice(0, 64) : undefined,
       totalSyncedResponses:
         typeof config.totalSyncedResponses === 'number' && config.totalSyncedResponses >= 0
@@ -2142,6 +2206,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const reqItem = roleRequests.find((r) => r.id === requestId || r.uid === requestId);
     if (!reqItem) return;
 
+    await ensureFreshFirebaseToken(false);
+
     const now = new Date().toISOString();
     const reviewerEmail = currentUser.email || firebaseUser.email || ADMIN_EMAIL;
     const year = new Date().getFullYear();
@@ -2170,6 +2236,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'users',
       reqItem.uid,
       {
+        uid: reqItem.uid,
+        name: reqItem.name,
+        email: reqItem.email,
+        department: reqItem.department || 'Computer Science & Engineering',
         role: reqItem.requestedRole,
         requestedRole: reqItem.requestedRole,
         approvalStatus: 'approved',
@@ -2298,6 +2368,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const reqItem = roleRequests.find((r) => r.id === requestId || r.uid === requestId);
     if (!reqItem) return;
 
+    await ensureFreshFirebaseToken(false);
+
     const now = new Date().toISOString();
     const reviewerEmail = currentUser.email || firebaseUser.email || ADMIN_EMAIL;
     const cleanReason =
@@ -2320,6 +2392,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'users',
       reqItem.uid,
       {
+        uid: reqItem.uid,
+        name: reqItem.name,
+        email: reqItem.email,
         approvalStatus: 'rejected',
         rejectedReason: cleanReason,
         approvedBy: reviewerEmail,
@@ -3331,7 +3406,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLecturePlans([]);
     Object.values(STORAGE_KEYS).forEach((key) => {
       if (key !== STORAGE_KEYS.ROLE) {
-        localStorage.removeItem(key);
+        safeStorageRemove(key);
       }
     });
   };
