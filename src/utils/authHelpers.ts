@@ -133,10 +133,16 @@ export function formatCrossBrowserAuthError(
     case 'auth/web-storage-unsupported':
       return 'Browser storage is blocked by strict privacy settings or Private Browsing. Enable site storage/cookies for this site, or try Email & Password sign-in.';
 
-    case 'auth/unauthorized-domain':
+    case 'auth/unauthorized-domain': {
+      const currentHost =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? window.location.hostname
+          : '';
+      const hostHint = currentHost ? ` (${currentHost})` : '';
       return context === 'workspace'
-        ? 'This app domain is not authorized for Google OAuth sign-in. Open the app from its authorized URL or add this host in Firebase Authorized Domains.'
-        : 'Google Sign-In is not yet authorized for this host domain. You can sign in immediately with Email & Password above, or add this domain under Firebase Authentication Authorized Domains.';
+        ? `This app domain${hostHint} is not authorized for Google OAuth sign-in. Add this host under Firebase Authentication > Settings > Authorized Domains and try again.`
+        : `Google Sign-In is not yet authorized for this host domain${hostHint}. You can sign in immediately with Email & Password above, or add this domain under Firebase Authentication Authorized Domains.`;
+    }
 
     case 'auth/account-exists-with-different-credential':
       return 'An account already exists with this email using a different sign-in method. Please sign in with Email & Password instead.';
@@ -165,3 +171,56 @@ export function formatCrossBrowserAuthError(
       return 'Authentication failed. Please verify your credentials and try again.';
   }
 }
+
+export type WorkspaceAuthKind = 'applet' | 'erp';
+
+/**
+ * Checks whether a runtime hostname is permitted by a Firebase project's authorizedDomains list.
+ * Supports exact matches and valid subdomain matches (e.g. "app.example.com" matches "example.com").
+ */
+export function isHostnameAuthorized(
+  hostname: string,
+  authorizedDomains?: readonly string[] | null
+): boolean {
+  const cleanHost = (hostname || '').trim().toLowerCase().replace(/:\d+$/, '');
+  if (!cleanHost || !Array.isArray(authorizedDomains) || authorizedDomains.length === 0) {
+    return false;
+  }
+  return authorizedDomains.some((rawDomain) => {
+    const domain = String(rawDomain || '').trim().toLowerCase().replace(/:\d+$/, '');
+    if (!domain) return false;
+    return cleanHost === domain || cleanHost.endsWith(`.${domain}`);
+  });
+}
+
+/**
+ * Picks which isolated Firebase Auth project should handle Google Workspace (Forms/Gmail) OAuth
+ * on the current host so custom/deployed domains (e.g. Vercel, Netlify, localhost) authorized in
+ * the primary ERP Firebase project work on the first click without hitting auth/unauthorized-domain
+ * on the separate AI Studio applet project.
+ */
+export function selectPreferredWorkspaceAuthKind(
+  hostname: string,
+  appletAuthorizedDomains?: readonly string[] | null,
+  erpAuthorizedDomains?: readonly string[] | null
+): WorkspaceAuthKind {
+  const cleanHost = (hostname || '').trim().toLowerCase().replace(/:\d+$/, '');
+
+  const hasAppletList = Array.isArray(appletAuthorizedDomains) && appletAuthorizedDomains.length > 0;
+  const hasErpList = Array.isArray(erpAuthorizedDomains) && erpAuthorizedDomains.length > 0;
+
+  const appletAllows = hasAppletList && isHostnameAuthorized(cleanHost, appletAuthorizedDomains);
+  const erpAllows = hasErpList && isHostnameAuthorized(cleanHost, erpAuthorizedDomains);
+
+  if (appletAllows && !erpAllows) return 'applet';
+  if (erpAllows && !appletAllows) return 'erp';
+  if (appletAllows && erpAllows) {
+    return /^ais-(dev|pre|mob)-/i.test(cleanHost) ? 'applet' : 'erp';
+  }
+
+  // Synchronous heuristic before background config check completes:
+  // AI Studio Cloud Run preview hosts use the provisioned applet OAuth project;
+  // deployed domains (Vercel/Netlify/Firebase/custom) & localhost use the primary ERP project.
+  return /^ais-(dev|pre|mob)-/i.test(cleanHost) ? 'applet' : 'erp';
+}
+

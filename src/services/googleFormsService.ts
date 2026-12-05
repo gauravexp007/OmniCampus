@@ -4,8 +4,17 @@ import {
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import { workspaceAuth, browserPopupRedirectResolver } from '../lib/firebase';
-import { formatCrossBrowserAuthError } from '../utils/authHelpers';
+import {
+  workspaceAuth,
+  workspaceErpAuth,
+  browserPopupRedirectResolver,
+  getOrderedWorkspaceAuthCandidates,
+  pinWorkspaceAuthKind,
+} from '../lib/firebase';
+import {
+  formatCrossBrowserAuthError,
+  getFirebaseAuthErrorCode,
+} from '../utils/authHelpers';
 import {
   AdmissionFormConfig,
   AdmissionFormFieldQuestionIds,
@@ -43,10 +52,14 @@ export const initGoogleFormsAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
-  return onAuthStateChanged(workspaceAuth, (user: User | null) => {
+  const uniqueAuths =
+    workspaceAuth === workspaceErpAuth ? [workspaceAuth] : [workspaceAuth, workspaceErpAuth];
+
+  const handleState = () => {
     const validToken = getGoogleFormsAccessToken();
-    if (user && validToken) {
-      onAuthSuccess?.(user, validToken);
+    const activeUser = uniqueAuths.map((a) => a.currentUser).find(Boolean) || null;
+    if (activeUser && validToken) {
+      onAuthSuccess?.(activeUser, validToken);
     } else if (!inFlightSignInPromise) {
       if (!validToken) {
         cachedAccessToken = null;
@@ -54,7 +67,15 @@ export const initGoogleFormsAuth = (
       }
       onAuthFailure?.();
     }
-  });
+  };
+
+  const unsubscribers = uniqueAuths.map((authInstance) =>
+    onAuthStateChanged(authInstance, () => handleState())
+  );
+
+  return () => {
+    unsubscribers.forEach((unsub) => unsub());
+  };
 };
 
 export const signInGoogleForms = async (): Promise<{
@@ -65,23 +86,51 @@ export const signInGoogleForms = async (): Promise<{
     return inFlightSignInPromise;
   }
 
+  // Pick candidates synchronously inside the click handler so the first popup preserves user gesture
+  const candidates = getOrderedWorkspaceAuthCandidates();
+
   inFlightSignInPromise = (async () => {
     try {
-      const result = await signInWithPopup(
-        workspaceAuth,
-        formsAuthProvider,
-        browserPopupRedirectResolver
-      );
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (!credential?.accessToken) {
-        throw new Error('Unable to obtain Google access token. Please try signing in again.');
+      let lastError: unknown = null;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        try {
+          const result = await signInWithPopup(
+            candidate.authInstance,
+            formsAuthProvider,
+            browserPopupRedirectResolver
+          );
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (!credential?.accessToken) {
+            throw new Error('Unable to obtain Google access token. Please try signing in again.');
+          }
+          pinWorkspaceAuthKind(candidate.kind);
+          cachedAccessToken = credential.accessToken;
+          cachedAccessTokenExpiresAt = Date.now() + ACCESS_TOKEN_TTL_MS;
+          return {
+            user: result.user,
+            accessToken: cachedAccessToken,
+          };
+        } catch (err) {
+          lastError = err;
+          const code = getFirebaseAuthErrorCode(err);
+          const canFallback =
+            i < candidates.length - 1 &&
+            (code === 'auth/unauthorized-domain' ||
+              code === 'auth/operation-not-allowed' ||
+              code === 'auth/invalid-api-key');
+
+          if (canFallback) {
+            // Switch immediately to the alternate Firebase project where this host is authorized
+            pinWorkspaceAuthKind(candidates[i + 1].kind);
+            continue;
+          }
+          throw err;
+        }
       }
-      cachedAccessToken = credential.accessToken;
-      cachedAccessTokenExpiresAt = Date.now() + ACCESS_TOKEN_TTL_MS;
-      return {
-        user: result.user,
-        accessToken: cachedAccessToken,
-      };
+
+      throw lastError || new Error('Unable to authenticate with Google.');
     } catch (err) {
       throw mapWorkspaceAuthError(err);
     } finally {

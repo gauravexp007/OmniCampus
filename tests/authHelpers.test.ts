@@ -8,6 +8,8 @@ import {
   isDismissedPopupError,
   isTransientFirestoreAuthSyncError,
   formatCrossBrowserAuthError,
+  isHostnameAuthorized,
+  selectPreferredWorkspaceAuthKind,
 } from '../src/utils/authHelpers';
 
 test('safeStorage helpers do not throw when window/storage is unavailable', () => {
@@ -65,4 +67,55 @@ test('formatCrossBrowserAuthError maps Safari/Firefox/Brave/Edge auth errors cle
     'google'
   );
   assert.doesNotMatch(rawFirebaseErr, /Firebase: Error/);
+});
+
+test('isHostnameAuthorized matches exact domains and valid subdomains without spoofing', () => {
+  const allowed = ['localhost', 'omnicampus-gamma.vercel.app', 'omnicampus.edu'];
+  assert.equal(isHostnameAuthorized('omnicampus-gamma.vercel.app', allowed), true);
+  assert.equal(isHostnameAuthorized('portal.omnicampus.edu', allowed), true);
+  assert.equal(isHostnameAuthorized('localhost:3000', allowed), true);
+  assert.equal(isHostnameAuthorized('evil-omnicampus.edu', allowed), false);
+  assert.equal(isHostnameAuthorized('ais-dev-abc.run.app', allowed), false);
+});
+
+test('selectPreferredWorkspaceAuthKind routes Vercel/custom/localhost to primary ERP project and ais-dev to applet project', () => {
+  const appletDomains = [
+    'ais-dev-2zrrpveriexej6lst3dfqz-861354031244.asia-southeast1.run.app',
+    'ais-pre-2zrrpveriexej6lst3dfqz-861354031244.asia-southeast1.run.app',
+  ];
+  const erpDomains = [
+    'localhost',
+    'omnicampus-gamma.vercel.app',
+    'ais-pre-2zrrpveriexej6lst3dfqz-861354031244.asia-southeast1.run.app',
+  ];
+
+  // Live domain list resolution
+  assert.equal(
+    selectPreferredWorkspaceAuthKind('omnicampus-gamma.vercel.app', appletDomains, erpDomains),
+    'erp'
+  );
+  assert.equal(
+    selectPreferredWorkspaceAuthKind('localhost', appletDomains, erpDomains),
+    'erp'
+  );
+  assert.equal(
+    selectPreferredWorkspaceAuthKind(
+      'ais-dev-2zrrpveriexej6lst3dfqz-861354031244.asia-southeast1.run.app',
+      appletDomains,
+      erpDomains
+    ),
+    'applet'
+  );
+  assert.equal(
+    selectPreferredWorkspaceAuthKind(
+      'ais-pre-2zrrpveriexej6lst3dfqz-861354031244.asia-southeast1.run.app',
+      appletDomains,
+      erpDomains
+    ),
+    'applet'
+  );
+
+  // Synchronous heuristic before background config completes
+  assert.equal(selectPreferredWorkspaceAuthKind('omnicampus-gamma.vercel.app', null, null), 'erp');
+  assert.equal(selectPreferredWorkspaceAuthKind('ais-dev-xyz.run.app', null, null), 'applet');
 });

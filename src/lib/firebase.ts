@@ -18,6 +18,10 @@ import {
   getDocFromServer,
 } from 'firebase/firestore';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
+import {
+  selectPreferredWorkspaceAuthKind,
+  type WorkspaceAuthKind,
+} from '../utils/authHelpers';
 
 // Primary ERP Firebase project (hosts Firestore DB ai-studio-omnicampuserp-4e76130e-d37a-4a19-a5af-4a9e6a020950 and ERP user accounts)
 const appletConfigWithDb = firebaseAppletConfig as typeof firebaseAppletConfig & {
@@ -128,8 +132,10 @@ function getIsolatedInMemoryAuth(targetApp: ReturnType<typeof initializeApp>): A
   }
 }
 
-// Dedicated Workspace OAuth app (uses provisioned OAuth client from firebase-applet-config.json for Google Forms + Gmail)
-// Strictly uses inMemoryPersistence so Google Forms OAuth popups never collide with primary ERP Auth storage.
+// Dedicated Workspace OAuth apps (strictly inMemoryPersistence so Google Forms/Gmail OAuth popups
+// never collide with or sign out the primary ERP Auth session):
+// 1. workspaceAuth: AI Studio provisioned OAuth project (firebase-applet-config.json)
+// 2. workspaceErpAuth: Primary ERP Firebase project (erp-system-4c6a0, where custom/Vercel domains are authorized)
 const workspaceOAuthConfig = {
   apiKey: firebaseAppletConfig.apiKey,
   authDomain: firebaseAppletConfig.authDomain,
@@ -146,6 +152,79 @@ const workspaceApp = getApps().some((a) => a.name === WORKSPACE_APP_NAME)
   : initializeApp(workspaceOAuthConfig, WORKSPACE_APP_NAME);
 
 export const workspaceAuth = getIsolatedInMemoryAuth(workspaceApp);
+
+const WORKSPACE_ERP_APP_NAME = 'workspace-oauth-erp';
+const workspaceErpApp = getApps().some((a) => a.name === WORKSPACE_ERP_APP_NAME)
+  ? getApp(WORKSPACE_ERP_APP_NAME)
+  : initializeApp(firebaseConfig, WORKSPACE_ERP_APP_NAME);
+
+export const workspaceErpAuth = isAppletConfigErpProject
+  ? workspaceAuth
+  : getIsolatedInMemoryAuth(workspaceErpApp);
+
+// Background authorized-domain detection so signInWithPopup synchronously picks the authorized
+// Firebase project on the very first click (zero popup-blocker risk on Vercel/custom/AI Studio hosts).
+let cachedAppletAuthorizedDomains: string[] | null = null;
+let cachedErpAuthorizedDomains: string[] | null = null;
+let pinnedWorkspaceAuthKind: WorkspaceAuthKind | null = null;
+
+async function fetchProjectAuthorizedDomains(apiKey: string): Promise<string[] | null> {
+  if (!apiKey || typeof fetch !== 'function') return null;
+  try {
+    const resp = await fetch(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(apiKey)}`,
+      { cache: 'no-store' }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { authorizedDomains?: unknown };
+    return Array.isArray(data?.authorizedDomains)
+      ? data.authorizedDomains.map((d) => String(d || '').trim().toLowerCase()).filter(Boolean)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+if (typeof window !== 'undefined' && !isAppletConfigErpProject) {
+  void Promise.all([
+    fetchProjectAuthorizedDomains(workspaceOAuthConfig.apiKey),
+    fetchProjectAuthorizedDomains(firebaseConfig.apiKey),
+  ]).then(([appletDomains, erpDomains]) => {
+    cachedAppletAuthorizedDomains = appletDomains;
+    cachedErpAuthorizedDomains = erpDomains;
+  });
+}
+
+export function pinWorkspaceAuthKind(kind: WorkspaceAuthKind) {
+  pinnedWorkspaceAuthKind = kind;
+}
+
+export function getOrderedWorkspaceAuthCandidates(): Array<{
+  kind: WorkspaceAuthKind;
+  authInstance: Auth;
+}> {
+  if (isAppletConfigErpProject) {
+    return [{ kind: 'erp', authInstance: workspaceAuth }];
+  }
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const preferred: WorkspaceAuthKind =
+    pinnedWorkspaceAuthKind ||
+    selectPreferredWorkspaceAuthKind(
+      hostname,
+      cachedAppletAuthorizedDomains,
+      cachedErpAuthorizedDomains
+    );
+
+  return preferred === 'erp'
+    ? [
+        { kind: 'erp', authInstance: workspaceErpAuth },
+        { kind: 'applet', authInstance: workspaceAuth },
+      ]
+    : [
+        { kind: 'applet', authInstance: workspaceAuth },
+        { kind: 'erp', authInstance: workspaceErpAuth },
+      ];
+}
 
 // Secondary Auth instance on the primary ERP project used to provision new student logins without signing out Admin
 // Strictly uses inMemoryPersistence so provisioning never alters the primary Admin session or IndexedDB state.
