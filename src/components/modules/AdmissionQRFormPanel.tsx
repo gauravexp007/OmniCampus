@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useRef, useState, useCallback } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
 import {
   QrCode,
@@ -9,7 +9,6 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Link2,
-  Plus,
   AlertCircle,
   CheckCircle2,
   X,
@@ -19,16 +18,14 @@ import {
   Send,
   Loader2,
   UserPlus,
+  Database,
+  Users,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { AdmissionCandidate } from '../../types';
+import { AdmissionCandidate, AdmissionFormConfig } from '../../types';
 import {
-  initGoogleFormsAuth,
-  signInGoogleForms,
+  extractFormIdFromInput,
   getGoogleFormsAccessToken,
-  createStudentRegistrationForm,
-  linkExistingGoogleForm,
-  fetchGoogleFormResponses,
 } from '../../services/googleFormsService';
 
 const REGISTRATION_FIELDS = [
@@ -43,39 +40,105 @@ const REGISTRATION_FIELDS = [
 interface AdmissionQRFormPanelProps {
   compact?: boolean;
   onOpenAdmissions?: () => void;
+  onFetchedStudents?: (students: AdmissionCandidate[]) => void;
+}
+
+function buildFormConfigFromInput(
+  rawInput: string,
+  adminEmail: string
+): AdmissionFormConfig | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const extractedId = extractFormIdFromInput(trimmed);
+  const publicFormMatch = trimmed.match(/\/forms\/d\/e\/([a-zA-Z0-9_-]{10,})/);
+  const now = new Date().toISOString();
+
+  if (extractedId) {
+    return {
+      id: 'student_registration_form',
+      formId: extractedId,
+      title: 'Student Admission Registration Form',
+      responderUri: `https://docs.google.com/forms/d/${extractedId}/viewform`,
+      editUri: `https://docs.google.com/forms/d/${extractedId}/edit`,
+      createdAt: now,
+      updatedAt: now,
+      createdByEmail: adminEmail || undefined,
+      totalSyncedResponses: 0,
+      fieldQuestionIds: {},
+    };
+  }
+
+  if (publicFormMatch && publicFormMatch[1]) {
+    const publicId = publicFormMatch[1];
+    const cleanResponder = trimmed.startsWith('http')
+      ? trimmed
+      : `https://docs.google.com/forms/d/e/${publicId}/viewform`;
+    return {
+      id: 'student_registration_form',
+      formId: publicId,
+      title: 'Student Admission Registration Form',
+      responderUri: cleanResponder,
+      editUri: cleanResponder,
+      createdAt: now,
+      updatedAt: now,
+      createdByEmail: adminEmail || undefined,
+      totalSyncedResponses: 0,
+      fieldQuestionIds: {},
+    };
+  }
+
+  // Allow valid Google Forms short links (forms.gle/...)
+  if (/^https:\/\/(forms\.gle|docs\.google\.com\/forms)\//i.test(trimmed)) {
+    const fallbackId = trimmed.replace(/[^a-zA-Z0-9_-]/g, '').slice(-32) || `form-${Date.now()}`;
+    return {
+      id: 'student_registration_form',
+      formId: fallbackId,
+      title: 'Student Admission Registration Form',
+      responderUri: trimmed,
+      editUri: trimmed,
+      createdAt: now,
+      updatedAt: now,
+      createdByEmail: adminEmail || undefined,
+      totalSyncedResponses: 0,
+      fieldQuestionIds: {},
+    };
+  }
+
+  return null;
 }
 
 export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
   compact = false,
   onOpenAdmissions,
+  onFetchedStudents,
 }) => {
   const {
     role,
-    courses,
     currentUser,
     admissions,
     admissionFormConfig,
     saveAdmissionFormConfig,
     clearAdmissionFormConfig,
-    importGoogleFormSubmissions,
+    fetchGoogleFormRegisteredStudents,
     onboardAndEmailRegisteredStudent,
   } = useERP();
 
-  const [accessToken, setAccessToken] = useState<string | null>(() =>
-    getGoogleFormsAccessToken()
-  );
-  const [needsAuth, setNeedsAuth] = useState<boolean>(() => !getGoogleFormsAccessToken());
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [isCreating, setIsCreating] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isFetchingStudents, setIsFetchingStudents] = useState(false);
+  const [fetchedPreview, setFetchedPreview] = useState<AdmissionCandidate[] | null>(null);
+  const [lastFetchedMeta, setLastFetchedMeta] = useState<{
+    adminEmail: string;
+    syncedAt: string;
+    count: number;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  // Confirmation dialog for creating/replacing/unlinking Google Form
-  const [confirmAction, setConfirmAction] = useState<'create' | 'recreate' | 'unlink' | null>(null);
+  // Confirmation dialog for unlinking Google Form
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
 
-  // Explicit confirmation modal for provisioning student profile + sending Gmail login credentials
+  // Explicit confirmation modal for provisioning student profile + sending setup credentials
   const [pendingConfirmCandidates, setPendingConfirmCandidates] = useState<
     AdmissionCandidate[] | null
   >(null);
@@ -86,21 +149,15 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     currentName: string;
   } | null>(null);
 
-  // Link existing Google Form input toggle
-  const [showLinkExisting, setShowLinkExisting] = useState(false);
+  // Link / update Google Form URL input toggle
+  const [showLinkForm, setShowLinkForm] = useState(false);
   const [existingFormInput, setExistingFormInput] = useState('');
   const [isLinking, setIsLinking] = useState(false);
 
   const qrContainerRef = useRef<HTMLDivElement>(null);
-  const syncInProgressRef = useRef(false);
-  const configRef = useRef(admissionFormConfig);
-  configRef.current = admissionFormConfig;
-  const importFnRef = useRef(importGoogleFormSubmissions);
-  importFnRef.current = importGoogleFormSubmissions;
-  const saveConfigFnRef = useRef(saveAdmissionFormConfig);
-  saveConfigFnRef.current = saveAdmissionFormConfig;
-  const isSendingRef = useRef(isSendingEmails);
-  isSendingRef.current = isSendingEmails;
+  const fetchInProgressRef = useRef(false);
+
+  const registeredAdminEmail = (currentUser?.email || '').trim().toLowerCase();
 
   const formatErrorMessage = (err: unknown, fallback: string): string => {
     if (err instanceof Error) {
@@ -117,9 +174,15 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     return fallback;
   };
 
-  const pendingEmailCandidates = admissions.filter(
+  const googleFormAdmissions = admissions.filter(
     (c) =>
-      c.source === 'Google Form' &&
+      c.source === 'Google Form' ||
+      Boolean(c.googleFormResponseId) ||
+      c.id.startsWith('gform-')
+  );
+
+  const pendingEmailCandidates = googleFormAdmissions.filter(
+    (c) =>
       c.registrationEmailStatus !== 'Sent' &&
       Boolean(
         c.email &&
@@ -128,39 +191,46 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
       )
   );
 
-  useEffect(() => {
-    const unsubscribe = initGoogleFormsAuth(
-      (_user, token) => {
-        setAccessToken(token);
-        setNeedsAuth(false);
-      },
-      () => {
-        setAccessToken(null);
-        setNeedsAuth(true);
-      }
-    );
-    return () => unsubscribe();
-  }, []);
-
-  const handleGoogleConnect = async (): Promise<string | null> => {
+  const handleFetchRegisteredStudents = useCallback(async () => {
+    if (fetchInProgressRef.current) return;
+    fetchInProgressRef.current = true;
+    setIsFetchingStudents(true);
     setErrorMsg(null);
     setStatusMsg(null);
-    setIsConnecting(true);
+
     try {
-      const result = await signInGoogleForms();
-      setAccessToken(result.accessToken);
-      setNeedsAuth(false);
-      setStatusMsg('Connected to Google Forms & Gmail.');
-      return result.accessToken;
+      const result = await fetchGoogleFormRegisteredStudents();
+      setFetchedPreview(result.registeredStudents);
+      setLastFetchedMeta({
+        adminEmail: result.adminEmail,
+        syncedAt: result.syncedAt,
+        count: result.totalCount,
+      });
+
+      if (result.totalCount > 0) {
+        const newNote =
+          result.newlyFetchedCount > 0 ? ` (${result.newlyFetchedCount} new)` : '';
+        setStatusMsg(
+          `Fetched ${result.totalCount} registered ${
+            result.totalCount === 1 ? 'student' : 'students'
+          }${newNote} from the database using ${result.adminEmail}.`
+        );
+      } else {
+        setStatusMsg(
+          `Database checked using ${result.adminEmail}. No Google Form student registrations found yet.`
+        );
+      }
+
+      onFetchedStudents?.(result.registeredStudents);
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
-      setErrorMsg(msg);
-      return null;
+      setErrorMsg(
+        formatErrorMessage(err, 'Failed to fetch registered students from the database.')
+      );
     } finally {
-      setIsConnecting(false);
+      fetchInProgressRef.current = false;
+      setIsFetchingStudents(false);
     }
-  };
+  }, [fetchGoogleFormRegisteredStudents, onFetchedStudents]);
 
   const executeSendRegistrationEmails = useCallback(
     async (candidates: AdmissionCandidate[]) => {
@@ -170,11 +240,7 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
       setErrorMsg(null);
       setStatusMsg(null);
 
-      let token = getGoogleFormsAccessToken() || accessToken;
-      if (!token) {
-        token = await handleGoogleConnect();
-        if (!token) return;
-      }
+      const optionalGmailToken = getGoogleFormsAccessToken() || undefined;
 
       setIsSendingEmails(true);
       let sentCount = 0;
@@ -189,7 +255,7 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
             total: candidates.length,
             currentName: cand.candidateName,
           });
-          const result = await onboardAndEmailRegisteredStudent(cand, token);
+          const result = await onboardAndEmailRegisteredStudent(cand, optionalGmailToken);
           if (result.ok && result.emailSent) {
             sentCount += 1;
             if (result.alreadyExisted) {
@@ -203,10 +269,10 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
         if (sentCount > 0) {
           const suffix =
             existingAccountCount > 0
-              ? ` (${existingAccountCount} already had an active account and received a confirmation mail).`
-              : ' with a unique one-time login password.';
+              ? ` (${existingAccountCount} already had an active account).`
+              : '.';
           setStatusMsg(
-            `Created student ${sentCount === 1 ? 'profile' : 'profiles'} and sent Registration Successful ${
+            `Created student ${sentCount === 1 ? 'profile' : 'profiles'} and sent registration ${
               sentCount === 1 ? 'email' : 'emails'
             } to ${sentCount} ${sentCount === 1 ? 'student' : 'students'}${suffix}`
           );
@@ -214,150 +280,17 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
 
         if (errors.length > 0) {
           setErrorMsg(errors.join(' | '));
-          if (!getGoogleFormsAccessToken()) {
-            setAccessToken(null);
-            setNeedsAuth(true);
-          }
         }
       } finally {
         setIsSendingEmails(false);
         setEmailSendProgress(null);
       }
     },
-    [accessToken, onboardAndEmailRegisteredStudent]
+    [onboardAndEmailRegisteredStudent]
   );
-
-  const handleSyncResponses = useCallback(
-    async (silent = false) => {
-      const activeConfig = configRef.current;
-      if (!activeConfig) return;
-      if (syncInProgressRef.current) return;
-
-      const token = getGoogleFormsAccessToken() || accessToken;
-      if (!token) {
-        setNeedsAuth(true);
-        if (!silent) {
-          setErrorMsg('Please sign in with Google to sync responses from Google Forms.');
-        }
-        return;
-      }
-
-      syncInProgressRef.current = true;
-      setIsSyncing(true);
-      if (!silent) {
-        setErrorMsg(null);
-        setStatusMsg(null);
-      }
-
-      try {
-        const { submissions, updatedFieldQuestionIds } = await fetchGoogleFormResponses(
-          token,
-          activeConfig
-        );
-
-        // Save any refreshed field mappings cleanly
-        if (
-          JSON.stringify(updatedFieldQuestionIds) !==
-          JSON.stringify(activeConfig.fieldQuestionIds || {})
-        ) {
-          await saveConfigFnRef.current({
-            ...activeConfig,
-            fieldQuestionIds: updatedFieldQuestionIds,
-          });
-        }
-
-        const { importedCount, newlyImported } = await importFnRef.current(submissions);
-        if (importedCount > 0) {
-          const emailEligible = newlyImported.filter((c) =>
-            Boolean(
-              c.email &&
-                c.email.includes('@') &&
-                c.email.trim().toLowerCase() !== 'not-provided@email.com'
-            )
-          );
-          setStatusMsg(
-            `Saved ${importedCount} new student ${
-              importedCount === 1 ? 'registration' : 'registrations'
-            } in Admissions.${
-              emailEligible.length > 0
-                ? ' Review and confirm below to create student profiles & send login passwords via Gmail.'
-                : ''
-            }`
-          );
-          if (!silent && emailEligible.length > 0 && !isSendingRef.current) {
-            setPendingConfirmCandidates(emailEligible);
-          }
-        } else if (!silent) {
-          setStatusMsg(
-            `Synced successfully. Total responses on form: ${submissions.length} (all up to date).`
-          );
-        }
-      } catch (err) {
-        const msg = formatErrorMessage(err, 'Failed to sync Google Form responses.');
-        if (!getGoogleFormsAccessToken()) {
-          setAccessToken(null);
-          setNeedsAuth(true);
-        }
-        if (!silent) {
-          setErrorMsg(msg);
-        }
-      } finally {
-        syncInProgressRef.current = false;
-        setIsSyncing(false);
-      }
-    },
-    [accessToken]
-  );
-
-  // Auto-sync when Admin is connected and form exists (initial + every 30s, strictly without loop churn)
-  useEffect(() => {
-    if (role !== 'Admin' || !admissionFormConfig?.formId || !accessToken) return;
-    void handleSyncResponses(true);
-    const interval = window.setInterval(() => {
-      void handleSyncResponses(true);
-    }, 30000);
-    return () => window.clearInterval(interval);
-  }, [role, admissionFormConfig?.formId, accessToken, handleSyncResponses]);
-
-  const executeCreateForm = async () => {
-    setConfirmAction(null);
-    setErrorMsg(null);
-    setStatusMsg(null);
-
-    let token = getGoogleFormsAccessToken() || accessToken;
-    if (!token) {
-      token = await handleGoogleConnect();
-      if (!token) return;
-    }
-
-    setIsCreating(true);
-    try {
-      const courseOptions = courses.map((c) => `${c.code} - ${c.title}`);
-      const createdConfig = await createStudentRegistrationForm(
-        token,
-        courseOptions,
-        currentUser?.email
-      );
-      await saveAdmissionFormConfig(createdConfig);
-      setStatusMsg(
-        'Google Registration Form created and QR code generated. Students can now scan and submit!'
-      );
-    } catch (err) {
-      const msg = formatErrorMessage(err, 'Unable to create Google Registration Form.');
-      if (!getGoogleFormsAccessToken()) {
-        setAccessToken(null);
-        setNeedsAuth(true);
-        setErrorMsg('Your Google session expired. Click "Sign in with Google" to reconnect and try again.');
-      } else {
-        setErrorMsg(msg);
-      }
-    } finally {
-      setIsCreating(false);
-    }
-  };
 
   const executeUnlinkForm = async () => {
-    setConfirmAction(null);
+    setConfirmUnlink(false);
     setErrorMsg(null);
     setStatusMsg(null);
     await clearAdmissionFormConfig();
@@ -369,33 +302,28 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     if (!existingFormInput.trim()) return;
     setErrorMsg(null);
     setStatusMsg(null);
-
-    let token = getGoogleFormsAccessToken() || accessToken;
-    if (!token) {
-      token = await handleGoogleConnect();
-      if (!token) return;
-    }
-
     setIsLinking(true);
+
     try {
-      const linked = await linkExistingGoogleForm(
-        token,
-        existingFormInput,
-        currentUser?.email
-      );
-      await saveAdmissionFormConfig(linked);
-      setShowLinkExisting(false);
-      setExistingFormInput('');
-      setStatusMsg('Existing Google Form linked and QR code generated.');
-    } catch (err) {
-      const msg = formatErrorMessage(err, 'Unable to link Google Form.');
-      if (!getGoogleFormsAccessToken()) {
-        setAccessToken(null);
-        setNeedsAuth(true);
-        setErrorMsg('Your Google session expired. Click "Sign in with Google" to reconnect and try again.');
-      } else {
-        setErrorMsg(msg);
+      const config = buildFormConfigFromInput(existingFormInput, registeredAdminEmail);
+      if (!config) {
+        setErrorMsg(
+          'Please paste a valid Google Form URL (e.g., https://docs.google.com/forms/d/.../viewform or /edit) or Form ID.'
+        );
+        return;
       }
+
+      await saveAdmissionFormConfig({
+        ...config,
+        totalSyncedResponses: googleFormAdmissions.length,
+      });
+      setShowLinkForm(false);
+      setExistingFormInput('');
+      setStatusMsg(
+        `Google Form linked to database under ${registeredAdminEmail || 'Admin'} and QR code updated.`
+      );
+    } catch (err) {
+      setErrorMsg(formatErrorMessage(err, 'Unable to save Google Form link to database.'));
     } finally {
       setIsLinking(false);
     }
@@ -416,7 +344,6 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     const canvas = qrContainerRef.current?.querySelector('canvas');
     if (!canvas) return;
 
-    // Draw onto a padded white card canvas for crisp printable download
     const pad = 32;
     const footerHeight = 48;
     const exportCanvas = document.createElement('canvas');
@@ -453,6 +380,13 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
 
   if (role !== 'Admin') return null;
 
+  const syncedCount = Math.max(
+    googleFormAdmissions.length,
+    typeof admissionFormConfig?.totalSyncedResponses === 'number'
+      ? admissionFormConfig.totalSyncedResponses
+      : 0
+  );
+
   return (
     <>
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
@@ -464,10 +398,10 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900 truncate">
-                Student Registration QR Code (Google Form + Gmail)
+                Student Registration QR Code (Google Form)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Saves registrations in Admin, creates student profiles & emails unique login passwords
+                Fetch Google Form registered students from database using your registered Admin account
               </p>
             </div>
           </div>
@@ -490,18 +424,6 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                     ? 'Sending Mails...'
                     : `Send Login Mails (${pendingEmailCandidates.length})`}
                 </span>
-              </button>
-            )}
-
-            {admissionFormConfig && !needsAuth && (
-              <button
-                type="button"
-                onClick={() => handleSyncResponses(false)}
-                disabled={isSyncing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>{isSyncing ? 'Syncing...' : 'Sync Responses'}</span>
               </button>
             )}
 
@@ -558,8 +480,8 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
           )}
 
           {!isSendingEmails && pendingEmailCandidates.length > 0 && (
-            <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-2 text-xs text-indigo-900">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2 text-xs text-slate-800">
                 <Mail className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold">
@@ -567,9 +489,8 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                     {pendingEmailCandidates.length === 1 ? 'student is' : 'students are'} ready for
                     account activation & login email
                   </p>
-                  <p className="text-[11px] text-indigo-700/90 mt-0.5">
-                    Confirm to generate a unique login password, create their student profile, and
-                    send the Registration Successful email via Gmail.
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Confirm to create their student profile and send portal login setup details.
                   </p>
                 </div>
               </div>
@@ -622,31 +543,48 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                       Active Google Form
                     </span>
                   </div>
-                  {typeof admissionFormConfig.totalSyncedResponses === 'number' && (
-                    <p className="text-xs text-slate-500 mt-1">
-                      {admissionFormConfig.totalSyncedResponses} form response
-                      {admissionFormConfig.totalSyncedResponses === 1 ? '' : 's'} synced
-                    </p>
-                  )}
+                  <p className="text-xs text-slate-500 mt-1">
+                    {syncedCount} form response{syncedCount === 1 ? '' : 's'} synced
+                    {lastFetchedMeta?.syncedAt && (
+                      <span className="ml-1.5 text-slate-400">
+                        • Last fetched {new Date(lastFetchedMeta.syncedAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </p>
                 </div>
 
-                {/* Google Sign-In prompt if access token is not yet active in this browser session */}
-                {needsAuth && (
-                  <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <p className="text-xs text-amber-900">
-                      Sign in with Google to pull new student responses and send registration login emails via Gmail.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleGoogleConnect}
-                      disabled={isConnecting}
-                      className="inline-flex items-center justify-center gap-2.5 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold shadow-2xs transition-colors shrink-0 cursor-pointer"
-                    >
-                      <GoogleGIcon />
-                      <span>{isConnecting ? 'Signing in...' : 'Sign in with Google'}</span>
-                    </button>
+                {/* Direct Database Fetch Action Bar (uses the already-registered Admin email, no separate sign-in) */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center shrink-0 mt-0.5">
+                      <Database className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">
+                        Fetch Registered Students via Google Form
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 break-all">
+                        Reads directly from the database using registered admin email:{' '}
+                        <span className="font-mono font-semibold text-indigo-600">
+                          {registeredAdminEmail || 'Admin Account'}
+                        </span>
+                      </p>
+                    </div>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    onClick={handleFetchRegisteredStudents}
+                    disabled={isFetchingStudents}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold shadow-2xs transition-colors shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isFetchingStudents ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {isFetchingStudents ? 'Fetching Students...' : 'Fetch Registered Students'}
+                    </span>
+                  </button>
+                </div>
 
                 {/* Action buttons */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -699,17 +637,16 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setConfirmAction('recreate')}
-                    disabled={isCreating}
+                    onClick={() => setShowLinkForm((prev) => !prev)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Form</span>
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Change Form</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setConfirmAction('unlink')}
+                    onClick={() => setConfirmUnlink(true)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-semibold transition-colors cursor-pointer"
                     title="Unlink this form from the portal"
                   >
@@ -720,22 +657,22 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
               </div>
             </div>
           ) : (
-            /* Empty / Setup State — Create or Link Google Registration Form */
+            /* Empty / Setup State — Link Google Form or Fetch Registered Students directly from DB */
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200/80">
               <div className="space-y-2 max-w-xl">
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-4 h-4 text-indigo-600" />
                   <h4 className="text-sm font-bold text-slate-900">
-                    Generate Student Admission Google Form & QR Code
+                    Student Admission Google Form & Database Fetch
                   </h4>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Create a live Google Form with{' '}
-                  <span className="font-semibold text-slate-800">
-                    Name, Email, Phone Number, Address, City, and Course Preferred
+                  Link your Google Form URL to display a scannable QR code or fetch registered
+                  students directly from the database using{' '}
+                  <span className="font-mono font-semibold text-indigo-600">
+                    {registeredAdminEmail || 'your Admin email'}
                   </span>
-                  . A scannable QR code will appear immediately, and submitted student entries will
-                  arrive in Admissions.
+                  .
                 </p>
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {REGISTRATION_FIELDS.map((field) => (
@@ -750,44 +687,81 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
               </div>
 
               <div className="flex flex-col sm:flex-row md:flex-col gap-2 shrink-0">
-                {needsAuth ? (
-                  <button
-                    type="button"
-                    onClick={handleGoogleConnect}
-                    disabled={isConnecting}
-                    className="inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
-                  >
-                    <GoogleGIcon />
-                    <span>{isConnecting ? 'Connecting...' : 'Sign in with Google'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAction('create')}
-                    disabled={isCreating}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <QrCode className="w-4 h-4" />
-                    <span>
-                      {isCreating ? 'Creating Google Form...' : 'Create Google Form & QR'}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleFetchRegisteredStudents}
+                  disabled={isFetchingStudents}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isFetchingStudents ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {isFetchingStudents ? 'Fetching Students...' : 'Fetch Registered Students'}
+                  </span>
+                </button>
 
                 <button
                   type="button"
-                  onClick={() => setShowLinkExisting((prev) => !prev)}
+                  onClick={() => setShowLinkForm((prev) => !prev)}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>Link Existing Form</span>
+                  <span>Link Google Form URL</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* Optional Link Existing Form input */}
-          {showLinkExisting && (
+          {/* Compact fetched registered students preview right after clicking Fetch Registered Students */}
+          {fetchedPreview && fetchedPreview.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+              <div className="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Users className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <p className="text-xs font-bold text-slate-900 truncate">
+                    Registered Students via Google Form ({fetchedPreview.length})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFetchedPreview(null)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                  title="Close preview"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="divide-y divide-slate-200/70 max-h-56 overflow-y-auto">
+                {fetchedPreview.map((student) => (
+                  <div
+                    key={student.id}
+                    className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 truncate">
+                        {student.candidateName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {student.email || 'No email'} {student.phone ? `• ${student.phone}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] font-medium text-slate-600 truncate max-w-[180px]">
+                        {student.programApplied}
+                      </span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {student.stage}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Optional Link / Replace Google Form input */}
+          {showLinkForm && (
             <form
               onSubmit={handleLinkExisting}
               className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row gap-2"
@@ -796,7 +770,7 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                 type="text"
                 value={existingFormInput}
                 onChange={(e) => setExistingFormInput(e.target.value)}
-                placeholder="Paste Google Form edit URL (https://docs.google.com/forms/d/.../edit) or Form ID"
+                placeholder="Paste Google Form URL (https://docs.google.com/forms/d/.../viewform or /edit) or Form ID"
                 className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
               />
               <div className="flex items-center gap-2">
@@ -805,11 +779,11 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                   disabled={isLinking || !existingFormInput.trim()}
                   className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
                 >
-                  {isLinking ? 'Linking...' : 'Link Form'}
+                  {isLinking ? 'Saving...' : 'Save Form Link'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowLinkExisting(false)}
+                  onClick={() => setShowLinkForm(false)}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs font-semibold cursor-pointer"
                 >
                   Cancel
@@ -820,75 +794,48 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
         </div>
       </div>
 
-      {/* Explicit User Confirmation Modal for Mutating Google Forms / Portal Link */}
-      {confirmAction && (
+      {/* Explicit User Confirmation Modal for Unlinking Registration Form */}
+      {confirmUnlink && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h4 className="text-sm font-bold text-slate-900">
-                  {confirmAction === 'unlink'
-                    ? 'Unlink Registration Form?'
-                    : confirmAction === 'recreate'
-                    ? 'Create a New Google Registration Form?'
-                    : 'Create Student Registration Google Form?'}
-                </h4>
+                <h4 className="text-sm font-bold text-slate-900">Unlink Registration Form?</h4>
                 <p className="text-xs text-slate-500 mt-1">
-                  {confirmAction === 'unlink'
-                    ? 'This removes the QR code link from the Admin portal. Your Google Form in Google Drive and existing Admissions records will remain untouched.'
-                    : 'This will create and publish a new Google Form in your connected Google account with the following 6 required fields:'}
+                  This removes the QR code link from the Admin portal. Your Google Form and
+                  existing Admissions records in the database will remain untouched.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setConfirmAction(null)}
+                onClick={() => setConfirmUnlink(false)}
                 className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {confirmAction !== 'unlink' && (
-              <div className="bg-slate-50 rounded-lg p-3 border border-slate-200 space-y-1.5">
-                <p className="text-[11px] font-bold text-slate-700">
-                  Form Title: Student Admission Registration Form
-                </p>
-                <ul className="grid grid-cols-2 gap-1 text-xs text-slate-600">
-                  {REGISTRATION_FIELDS.map((field) => (
-                    <li key={field} className="flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                      <span>{field}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setConfirmAction(null)}
+                onClick={() => setConfirmUnlink(false)}
                 className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={confirmAction === 'unlink' ? executeUnlinkForm : executeCreateForm}
-                className={`px-3.5 py-1.5 rounded-lg text-white text-xs font-semibold cursor-pointer ${
-                  confirmAction === 'unlink'
-                    ? 'bg-rose-600 hover:bg-rose-500'
-                    : 'bg-indigo-600 hover:bg-indigo-500'
-                }`}
+                onClick={executeUnlinkForm}
+                className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
               >
-                {confirmAction === 'unlink' ? 'Confirm Unlink' : 'Confirm & Create Form'}
+                Confirm Unlink
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Explicit User Confirmation Modal for Provisioning Student Profile & Sending Gmail Credentials */}
+      {/* Explicit User Confirmation Modal for Provisioning Student Profile & Sending Setup Mail */}
       {pendingConfirmCandidates && pendingConfirmCandidates.length > 0 && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-4">
@@ -899,13 +846,12 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                 </div>
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    Confirm & Send Registration Successful{' '}
+                    Confirm & Send Registration{' '}
                     {pendingConfirmCandidates.length === 1 ? 'Email' : 'Emails'}?
                   </h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    Confirming will create a Student Profile with a unique one-time login password
-                    (authorized for the student&apos;s registered email only) and send a
-                    Registration Successful email from your connected Gmail account.
+                    Confirming will create a Student Profile in the database and send portal login
+                    setup instructions to the student&apos;s registered email address.
                   </p>
                 </div>
               </div>
@@ -920,7 +866,10 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
 
             <div className="bg-slate-50 rounded-lg border border-slate-200 max-h-56 overflow-y-auto divide-y divide-slate-200/70">
               {pendingConfirmCandidates.map((cand) => (
-                <div key={cand.id} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div
+                  key={cand.id}
+                  className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
                   <div className="min-w-0">
                     <p className="font-semibold text-slate-900 truncate">{cand.candidateName}</p>
                     <p className="text-[11px] text-indigo-700 font-medium truncate">{cand.email}</p>
@@ -931,11 +880,6 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                 </div>
               ))}
             </div>
-
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              Students will be prompted to create their own personal password immediately upon their
-              first login using their registered email.
-            </p>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
@@ -951,9 +895,7 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>
-                  Confirm & Send via Gmail ({pendingConfirmCandidates.length})
-                </span>
+                <span>Confirm & Send ({pendingConfirmCandidates.length})</span>
               </button>
             </div>
           </div>
@@ -962,30 +904,3 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     </>
   );
 };
-
-const GoogleGIcon: React.FC = () => (
-  <svg
-    version="1.1"
-    xmlns="http://www.w3.org/2000/svg"
-    viewBox="0 0 48 48"
-    className="w-4 h-4 shrink-0 block"
-  >
-    <path
-      fill="#EA4335"
-      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-    />
-    <path
-      fill="#4285F4"
-      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-    />
-    <path
-      fill="#34A853"
-      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-    />
-    <path fill="none" d="M0 0h48v48H0z" />
-  </svg>
-);

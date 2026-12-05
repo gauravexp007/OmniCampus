@@ -34,8 +34,11 @@ import {
 } from '../types';
 import {
   sendStudentRegistrationEmail,
+  fetchGoogleFormResponses,
+  getGoogleFormsAccessToken,
   type ParsedFormSubmission,
 } from '../services/googleFormsService';
+import { dispatchFormalPasswordResetEmail } from '../services/mailService';
 import {
   provisionStudentAccountFromRegistration,
   deriveDepartmentFromCourse,
@@ -60,7 +63,9 @@ import {
   query,
   where,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
 } from 'firebase/firestore';
 
 import {
@@ -239,9 +244,17 @@ interface ERPContextType {
   importGoogleFormSubmissions: (
     submissions: ParsedFormSubmission[]
   ) => Promise<{ importedCount: number; newlyImported: AdmissionCandidate[] }>;
+  fetchGoogleFormRegisteredStudents: () => Promise<{
+    adminEmail: string;
+    totalCount: number;
+    newlyFetchedCount: number;
+    formConfig: AdmissionFormConfig | null;
+    registeredStudents: AdmissionCandidate[];
+    syncedAt: string;
+  }>;
   onboardAndEmailRegisteredStudent: (
     candidate: AdmissionCandidate,
-    workspaceAccessToken: string
+    workspaceAccessToken?: string
   ) => Promise<{ ok: boolean; alreadyExisted: boolean; emailSent: boolean; error?: string }>;
   completeFirstLoginPasswordSetup: () => Promise<void>;
 
@@ -2009,9 +2022,222 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { importedCount: newlyImported.length, newlyImported };
   };
 
+  const fetchGoogleFormRegisteredStudents = async (): Promise<{
+    adminEmail: string;
+    totalCount: number;
+    newlyFetchedCount: number;
+    formConfig: AdmissionFormConfig | null;
+    registeredStudents: AdmissionCandidate[];
+    syncedAt: string;
+  }> => {
+    const adminEmail = (
+      firebaseUser?.email ||
+      auth.currentUser?.email ||
+      currentUser?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    if (role !== 'Admin' && !isDesignatedAdminEmail(adminEmail)) {
+      throw new Error('Only a registered Admin account can fetch Google Form student registrations.');
+    }
+
+    if (!adminEmail) {
+      throw new Error('No registered Admin email found on the active session.');
+    }
+
+    // Refresh the active Admin session token (no secondary sign-in popup)
+    await ensureFreshFirebaseToken(true);
+
+    const syncedAt = new Date().toISOString();
+    const prevGoogleFormIds = new Set(
+      admissionsRef.current
+        .filter(
+          (c) =>
+            c.source === 'Google Form' ||
+            Boolean(c.googleFormResponseId) ||
+            c.id.startsWith('gform-')
+        )
+        .map((c) => c.id)
+    );
+
+    // 1. Fetch latest admission_forms config directly from Firestore using Admin auth
+    const formDocRef = doc(db, 'admission_forms', 'student_registration_form');
+    let latestFormConfig: AdmissionFormConfig | null = admissionFormConfigRef.current;
+    try {
+      const formSnap = await getDocFromServer(formDocRef).catch(() => getDoc(formDocRef));
+      if (formSnap.exists()) {
+        latestFormConfig = {
+          id: formSnap.id,
+          ...(formSnap.data() as Record<string, unknown>),
+        } as AdmissionFormConfig;
+        setAdmissionFormConfig(latestFormConfig);
+        admissionFormConfigRef.current = latestFormConfig;
+      }
+    } catch {
+      // Proceed with cached form config if transient read issue
+    }
+
+    // Optional silent pull if an active Google Forms token already exists in memory (never opens a sign-in popup)
+    const cachedFormsToken = getGoogleFormsAccessToken();
+    if (cachedFormsToken && latestFormConfig?.formId) {
+      try {
+        const { submissions, updatedFieldQuestionIds } = await fetchGoogleFormResponses(
+          cachedFormsToken,
+          latestFormConfig
+        );
+        if (
+          JSON.stringify(updatedFieldQuestionIds) !==
+          JSON.stringify(latestFormConfig.fieldQuestionIds || {})
+        ) {
+          latestFormConfig = {
+            ...latestFormConfig,
+            fieldQuestionIds: updatedFieldQuestionIds,
+          };
+        }
+        if (submissions.length > 0) {
+          await importGoogleFormSubmissions(submissions);
+        }
+      } catch {
+        // Silently continue with authoritative Firestore database records
+      }
+    }
+
+    // 2. Fetch authoritative admissions & Google Form registered students directly from Firestore
+    const admissionsColl = collection(db, 'admissions');
+    const admissionsSnap = await getDocsFromServer(admissionsColl).catch(() =>
+      getDocs(admissionsColl)
+    );
+
+    const allFetchedAdmissions: AdmissionCandidate[] = [];
+    admissionsSnap.forEach((docSnap) => {
+      allFetchedAdmissions.push({
+        id: docSnap.id,
+        ...(docSnap.data() as Record<string, unknown>),
+      } as AdmissionCandidate);
+    });
+
+    // Also inspect students collection for any Google Form registered student records not yet in admissions
+    const studentsColl = collection(db, 'students');
+    const studentsSnap = await getDocsFromServer(studentsColl)
+      .catch(() => getDocs(studentsColl))
+      .catch(() => null);
+
+    const existingEmailsInAdmissions = new Set(
+      allFetchedAdmissions
+        .map((c) => (c.email || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const existingStudentIdsInAdmissions = new Set(
+      allFetchedAdmissions
+        .map((c) => c.studentUid || '')
+        .filter(Boolean)
+    );
+
+    if (studentsSnap) {
+      const refreshedStudents: Student[] = [];
+      studentsSnap.forEach((docSnap) => {
+        const raw = docSnap.data() as Record<string, unknown>;
+        if (typeof raw.avatar === 'string') {
+          raw.avatar = resolveProfileAvatar(raw.avatar);
+        } else if (!raw.avatar) {
+          raw.avatar = getSketchAvatar('Student');
+        }
+        const stu = { id: docSnap.id, ...raw } as Student;
+        refreshedStudents.push(stu);
+
+        const stuEmail = (stu.email || '').trim().toLowerCase();
+        if (
+          stu.registrationSource === 'Google Form' &&
+          !existingStudentIdsInAdmissions.has(stu.id) &&
+          (!stuEmail || !existingEmailsInAdmissions.has(stuEmail))
+        ) {
+          allFetchedAdmissions.push({
+            id: stu.admissionId || `gform-stu-${stu.id}`,
+            applicationNo: stu.enrollmentNo || `GF-${new Date().getFullYear()}-${stu.id.slice(-4).toUpperCase()}`,
+            enrollmentNo: stu.enrollmentNo,
+            candidateName: stu.name,
+            email: stuEmail,
+            phone: stu.phone || 'Not provided',
+            address: stu.address || 'Not provided',
+            city: stu.city || 'Not provided',
+            programApplied: stu.program || stu.department || 'General Admission',
+            department: stu.department,
+            appliedDate: syncedAt.split('T')[0],
+            stage: 'Enrolled',
+            entranceScore: 0,
+            documentsVerified: true,
+            assignedCounselor: 'Google Form Intake',
+            source: 'Google Form',
+            studentUid: stu.id,
+            studentAccountProvisioned: true,
+            registrationEmailStatus: 'Sent',
+          });
+          if (stuEmail) existingEmailsInAdmissions.add(stuEmail);
+          existingStudentIdsInAdmissions.add(stu.id);
+        }
+      });
+
+      if (refreshedStudents.length > 0) {
+        setStudents(refreshedStudents);
+      }
+    }
+
+    // Sort newest first by appliedDate
+    allFetchedAdmissions.sort((a, b) => {
+      const ta = new Date(a.appliedDate || 0).getTime();
+      const tb = new Date(b.appliedDate || 0).getTime();
+      return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
+
+    setAdmissions(allFetchedAdmissions);
+    admissionsRef.current = allFetchedAdmissions;
+    setIsDatabaseSynced(true);
+    setLastSyncTime(new Date().toLocaleTimeString());
+
+    const registeredStudents = allFetchedAdmissions.filter(
+      (c) =>
+        c.source === 'Google Form' ||
+        Boolean(c.googleFormResponseId) ||
+        c.id.startsWith('gform-')
+    );
+
+    const newlyFetchedCount = registeredStudents.filter(
+      (c) => !prevGoogleFormIds.has(c.id)
+    ).length;
+
+    // 3. Persist updated sync count & admin email attribution to admission_forms config
+    if (latestFormConfig) {
+      const updatedConfig: AdmissionFormConfig = {
+        ...latestFormConfig,
+        createdByEmail: latestFormConfig.createdByEmail || adminEmail,
+        lastSyncedAt: syncedAt,
+        totalSyncedResponses: registeredStudents.length,
+      };
+      try {
+        await saveAdmissionFormConfig(updatedConfig);
+        latestFormConfig = updatedConfig;
+      } catch {
+        setAdmissionFormConfig(updatedConfig);
+        admissionFormConfigRef.current = updatedConfig;
+        latestFormConfig = updatedConfig;
+      }
+    }
+
+    return {
+      adminEmail,
+      totalCount: registeredStudents.length,
+      newlyFetchedCount,
+      formConfig: latestFormConfig,
+      registeredStudents,
+      syncedAt,
+    };
+  };
+
   const onboardAndEmailRegisteredStudent = async (
     candidate: AdmissionCandidate,
-    workspaceAccessToken: string
+    workspaceAccessToken?: string
   ): Promise<{ ok: boolean; alreadyExisted: boolean; emailSent: boolean; error?: string }> => {
     const cleanEmail = (candidate.email || '').trim().toLowerCase();
     if (
@@ -2123,7 +2349,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
 
-      // Persist provisioned student link immediately BEFORE Gmail call so account link is never lost if email fails
+      // Persist provisioned student link immediately BEFORE email dispatch so account link is never lost if email fails
       const preEmailUpdates: Partial<AdmissionCandidate> = stripUndefinedDeep({
         enrollmentNo: provision.enrollmentNo,
         studentUid: provision.uid || candidate.studentUid,
@@ -2134,24 +2360,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       await persistDoc('admissions', candidate.id, preEmailUpdates as Record<string, unknown>, true);
 
-      // 4. Send the "Registration Successful" email containing their unique login password via Gmail
+      // 4. Send the student registration/setup email via Gmail API if token exists, otherwise via Firebase Auth institutional mailer (no extra Google Sign-In popup)
       const portalUrl =
         typeof window !== 'undefined'
           ? `${window.location.origin}${window.location.pathname}`
           : 'https://omnicampus.edu';
 
-      await sendStudentRegistrationEmail(workspaceAccessToken, {
-        toEmail: cleanEmail,
-        studentName: candidate.candidateName,
-        enrollmentNo: provision.enrollmentNo,
-        coursePreferred: candidate.programApplied,
-        phone: candidate.phone,
-        address: candidate.address,
-        city: candidate.city,
-        tempPassword: provision.alreadyExisted ? undefined : provision.tempPassword,
-        accountAlreadyExisted: provision.alreadyExisted,
-        portalUrl,
-      });
+      if (workspaceAccessToken) {
+        await sendStudentRegistrationEmail(workspaceAccessToken, {
+          toEmail: cleanEmail,
+          studentName: candidate.candidateName,
+          enrollmentNo: provision.enrollmentNo,
+          coursePreferred: candidate.programApplied,
+          phone: candidate.phone,
+          address: candidate.address,
+          city: candidate.city,
+          tempPassword: provision.alreadyExisted ? undefined : provision.tempPassword,
+          accountAlreadyExisted: provision.alreadyExisted,
+          portalUrl,
+        });
+      } else {
+        await dispatchFormalPasswordResetEmail(cleanEmail);
+      }
 
       // 5. Update the Admissions record status (NEVER store plaintext password in Firestore)
       const admissionUpdates: Partial<AdmissionCandidate> = stripUndefinedDeep({
@@ -3473,6 +3703,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveAdmissionFormConfig,
         clearAdmissionFormConfig,
         importGoogleFormSubmissions,
+        fetchGoogleFormRegisteredStudents,
         onboardAndEmailRegisteredStudent,
         completeFirstLoginPasswordSetup,
         addCourse,

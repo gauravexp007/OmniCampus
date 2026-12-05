@@ -21,10 +21,7 @@ import { useERP } from '../../context/ERPContext';
 import { AdmissionCandidate } from '../../types';
 import { RightSideModal } from '../common/RightSideModal';
 import { AdmissionQRFormPanel } from './AdmissionQRFormPanel';
-import {
-  getGoogleFormsAccessToken,
-  signInGoogleForms,
-} from '../../services/googleFormsService';
+import { getGoogleFormsAccessToken } from '../../services/googleFormsService';
 
 export const AdmissionsModule: React.FC = () => {
   const {
@@ -128,19 +125,14 @@ export const AdmissionsModule: React.FC = () => {
     setEmailBanner(null);
     setSendingEmailId(candidate.id);
     try {
-      let token = getGoogleFormsAccessToken();
-      if (!token) {
-        const authResult = await signInGoogleForms();
-        token = authResult.accessToken;
-      }
-
+      const token = getGoogleFormsAccessToken() || undefined;
       const result = await onboardAndEmailRegisteredStudent(candidate, token);
       if (result.ok && result.emailSent) {
         setEmailBanner({
           type: 'success',
           text: result.alreadyExisted
             ? `Confirmation email sent to ${candidate.email} (existing student account linked).`
-            : `Student profile created and Registration Successful email with unique login password sent to ${candidate.email}.`,
+            : `Student profile created and registration login email sent to ${candidate.email}.`,
         });
       } else {
         setEmailBanner({
@@ -149,7 +141,7 @@ export const AdmissionsModule: React.FC = () => {
         });
       }
     } catch (err) {
-      let errText = 'Google sign-in or Gmail delivery failed.';
+      let errText = 'Student onboarding or email delivery failed.';
       if (err instanceof Error) {
         try {
           const parsed = JSON.parse(err.message);
@@ -213,7 +205,15 @@ export const AdmissionsModule: React.FC = () => {
       </div>
 
       {/* Admin-only Google Registration Form & Scannable QR Code Panel */}
-      {role === 'Admin' && showQrPanel && <AdmissionQRFormPanel />}
+      {role === 'Admin' && showQrPanel && (
+        <AdmissionQRFormPanel
+          onFetchedStudents={(fetched) => {
+            if (fetched.length > 0) {
+              setSelectedSource('Google Form');
+            }
+          }}
+        />
+      )}
 
       {emailBanner && (
         <div
@@ -798,9 +798,8 @@ export const AdmissionsModule: React.FC = () => {
                     Create Student Profile & Send Login Mail?
                   </h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    This will generate a unique login password authorized for this student&apos;s
-                    registered email only, create their Student Profile, and send the Registration
-                    Successful email via Gmail.
+                    This will create the Student Profile in the database and send portal login setup
+                    instructions to this student&apos;s registered email address.
                   </p>
                 </div>
               </div>
@@ -848,7 +847,7 @@ export const AdmissionsModule: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Confirm & Send via Gmail</span>
+                <span>Confirm & Send Mail</span>
               </button>
             </div>
           </div>
