@@ -43,15 +43,22 @@ service cloud.firestore {
         && data.approvalStatus == 'pending';
     }
 
-    function isSafeSelfUserUpdate() {
+    function hasAdminApprovalNotification(userId) {
+      return exists(/databases/$(database)/documents/notifications/$(('role-req-' + userId)))
+        && get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata.requestStatus == 'approved'
+        && get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata.reviewedBy in ['fab.gaurav007@gmail.com', 'uk143918@gmail.com'];
+    }
+
+    function isSafeSelfUserUpdate(userId) {
       let oldRole = ('role' in resource.data) ? resource.data.role : 'Student';
       let newRole = ('role' in request.resource.data) ? request.resource.data.role : oldRole;
       let oldStatus = ('approvalStatus' in resource.data) ? resource.data.approvalStatus : 'approved';
       let newStatus = ('approvalStatus' in request.resource.data) ? request.resource.data.approvalStatus : oldStatus;
       let unchangedPrivileges = (newRole == oldRole) && (newStatus == oldStatus);
       let requestingPendingRole = (newRole in ['Student', 'Faculty', 'Director']) && (newStatus == 'pending');
+      let syncingAdminApproval = (newRole in ['Student', 'Faculty', 'Director']) && (newStatus == 'approved') && hasAdminApprovalNotification(userId);
       return newRole != 'Admin'
-        && (unchangedPrivileges || requestingPendingRole);
+        && (unchangedPrivileges || requestingPendingRole || syncingAdminApproval);
     }
 
     function isValidRoleApprovalRequest(data) {
@@ -207,7 +214,7 @@ service cloud.firestore {
         && (isAdmin() || (isOwner(userId) && isSafeSelfUserCreate(request.resource.data)));
       allow update: if isAuthenticated()
         && isValidId(userId)
-        && (isAdmin() || (isOwner(userId) && isSafeSelfUserUpdate()));
+        && (isAdmin() || (isOwner(userId) && isSafeSelfUserUpdate(userId)));
       allow delete: if isAdmin() && isValidId(userId);
     }
 

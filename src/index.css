@@ -1111,16 +1111,35 @@ html.dark body {
   background-color: transparent !important;
 }
 
-/* Top Navbar in Dark Mode (#435055 with #55666d border) */
-.dark #top-navbar {
-  background-color: #435055 !important;
-  border-bottom-color: #55666d !important;
+/* Top Navbar: Curved floating frosted glass veil that blurs scrolling content and adapts to the ERP gradient behind it */
+#top-navbar {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(241, 245, 249, 0.44) 52%,
+    rgba(226, 232, 240, 0.38) 100%
+  ) !important;
+  backdrop-filter: blur(22px) saturate(1.55) brightness(1.03);
+  -webkit-backdrop-filter: blur(22px) saturate(1.55) brightness(1.03);
+  border-color: rgba(255, 255, 255, 0.68) !important;
 }
 
-/* Sidebar in Dark Mode (#2F3645 with #55666d border) */
+.dark #top-navbar {
+  background: linear-gradient(
+    135deg,
+    rgba(24, 29, 38, 0.56) 0%,
+    rgba(34, 41, 53, 0.48) 52%,
+    rgba(52, 62, 78, 0.42) 100%
+  ) !important;
+  backdrop-filter: blur(22px) saturate(1.45) brightness(1.04);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45) brightness(1.04);
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Sidebar in Dark Mode (#2F3645 with all-around curved border) */
 .dark #sidebar-navigation {
   background-color: #2F3645 !important;
-  border-right-color: #55666d !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 .dark #sidebar-navigation .bg-\[\#6C7D8A\] {
@@ -1516,10 +1535,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only),
   color: #0f172a !important;
   caret-color: var(--brand-primary, #6C7D8A);
   color-scheme: light;
-  box-shadow:
-    inset 2px 2px 5px -1px rgba(71, 85, 105, 0.09),
-    inset -2px -2px 5px -1px rgba(71, 85, 105, 0.05),
-    0 1px 0 rgba(255, 255, 255, 0.85) !important;
+  box-shadow: var(--neu-recessed) !important;
   transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
               box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
               background-color 180ms ease;
@@ -1531,10 +1547,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only):hover:not(:disabled)
 .depth-input-container:hover:not(:focus-within) {
   background-color: #e8ecef !important;
   border-color: color-mix(in srgb, var(--brand-primary, #6C7D8A) 45%, rgba(148, 163, 184, 0.52)) !important;
-  box-shadow:
-    inset 2px 2px 6px -1px rgba(71, 85, 105, 0.11),
-    inset -2px -2px 6px -1px rgba(71, 85, 105, 0.06),
-    0 1px 0 rgba(255, 255, 255, 0.85) !important;
+  box-shadow: var(--neu-recessed-hover) !important;
 }
 
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.glass-input):not(.bg-transparent):not(.border-0):focus,
@@ -1544,10 +1557,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only):focus,
   outline: none !important;
   background-color: #f4f6f8 !important;
   border-color: var(--brand-primary, #6C7D8A) !important;
-  box-shadow:
-    inset 2px 2px 6px -1px rgba(71, 85, 105, 0.08),
-    inset -2px -2px 6px -1px rgba(71, 85, 105, 0.05),
-    0 0 0 2px var(--brand-ring, rgba(108, 125, 138, 0.28)) !important;
+  box-shadow: var(--neu-recessed-focus) !important;
 }
 
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.glass-input):not(.bg-transparent):not(.border-0):disabled,
@@ -1556,7 +1566,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only):disabled {
   background-color: #e6e9ed !important;
   border: 1px dashed rgba(148, 163, 184, 0.5) !important;
   color: #64748b !important;
-  box-shadow: inset 1px 1px 4px -1px rgba(71, 85, 105, 0.08) !important;
+  box-shadow: inset 2px 2px 5px rgba(15, 23, 42, 0.08), inset -2px -2px 5px rgba(255, 255, 255, 0.7) !important;
 }
 
 /* Dark Mode Input Fields with Reduced Subtle Inner Corner Depth & Crisp White Text */
@@ -1575,10 +1585,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only):disabled {
   color: #f8fafc !important;
   caret-color: var(--brand-primary, #29a19c);
   color-scheme: dark;
-  box-shadow:
-    inset 2px 2px 6px -2px rgba(15, 23, 42, 0.28),
-    inset -2px -2px 6px -2px rgba(15, 23, 42, 0.2),
-    0 1px 0 rgba(255, 255, 255, 0.06) !important;
+  box-shadow: var(--neu-recessed) !important;
 }
 
 .dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.glass-input):not(.bg-transparent):not(.border-0):hover:not(:disabled):not(:focus),
@@ -1587,6 +1594,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only):disabled {
 .dark .depth-input-container:hover:not(:focus-within) {
   background-color: #39464d !important;
   border-color: color-mix(in srgb, var(--brand-primary, #29a19c) 45%, rgba(203, 213, 225, 0.32)) !important;
+  box-shadow: var(--neu-recessed-hover) !important;
 }
 
 .dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.glass-input):not(.bg-transparent):not(.border-0):focus,
@@ -1596,10 +1604,7 @@ select:not(.glass-input):not(.bg-transparent):not(.sr-only):disabled {
   outline: none !important;
   background-color: #2f3b41 !important;
   border-color: var(--brand-primary, #29a19c) !important;
-  box-shadow:
-    inset 2px 2px 6px -2px rgba(15, 23, 42, 0.32),
-    inset -2px -2px 6px -2px rgba(15, 23, 42, 0.22),
-    0 0 0 2px var(--brand-ring, rgba(41, 161, 156, 0.4)) !important;
+  box-shadow: var(--neu-recessed-focus) !important;
 }
 
 .dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.glass-input):not(.bg-transparent):not(.border-0):disabled,
@@ -2172,13 +2177,13 @@ select option:focus,
 
 #sidebar-navigation {
   background-color: color-mix(in srgb, var(--brand-light, #eef2f5) 86%, var(--brand-primary, #6c7d8a) 14%) !important;
-  border-right-color: color-mix(in srgb, var(--brand-border, #9bb0bd) 65%, #cbd5e1) !important;
+  border-color: color-mix(in srgb, var(--brand-border, #9bb0bd) 65%, #cbd5e1) !important;
   color: #000000;
 }
 
 .dark #sidebar-navigation {
   background-color: #182026 !important;
-  border-right-color: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
   color: #ffffff;
 }
 
@@ -2192,6 +2197,7 @@ select option:focus,
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
+  border-radius: inherit;
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--brand-lighter, #f5f8fa) 86%, var(--brand-primary, #6c7d8a) 14%) 0%,
@@ -2235,3 +2241,431 @@ select option:focus,
     rgba(15, 23, 42, 0.56) 100%
   );
 }
+
+/* =========================================================================
+   PURE COLOR-PRESERVING NEUMORPHISM SYSTEM (SHADOW-ONLY DEPTH LAYER)
+   Applies sculpted soft-UI dual-directional lighting, bevels, and recessed
+   troughs strictly via translucent box-shadow layers so every existing
+   theme color, gradient, background, border color, and text style remains
+   100% unchanged in both Light Mode and Dark Mode.
+   ========================================================================= */
+
+:root {
+  --neu-extrude-lg:
+    10px 10px 24px rgba(15, 23, 42, 0.11),
+    -8px -8px 20px rgba(255, 255, 255, 0.86),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.72),
+    inset -1.5px -1.5px 3.5px rgba(15, 23, 42, 0.04);
+  --neu-extrude-md:
+    6px 6px 16px rgba(15, 23, 42, 0.1),
+    -6px -6px 16px rgba(255, 255, 255, 0.84),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.68),
+    inset -1.5px -1.5px 3.5px rgba(15, 23, 42, 0.04);
+  --neu-extrude-md-hover:
+    9px 9px 22px rgba(15, 23, 42, 0.13),
+    -8px -8px 20px rgba(255, 255, 255, 0.9),
+    inset 1.5px 1.5px 4px rgba(255, 255, 255, 0.76),
+    inset -1.5px -1.5px 4px rgba(15, 23, 42, 0.05);
+  --neu-extrude-sm:
+    3.5px 3.5px 9px rgba(15, 23, 42, 0.1),
+    -3.5px -3.5px 9px rgba(255, 255, 255, 0.74),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.56),
+    inset -1.5px -1.5px 3px rgba(15, 23, 42, 0.045);
+  --neu-extrude-sm-hover:
+    5px 5px 12px rgba(15, 23, 42, 0.13),
+    -4.5px -4.5px 11px rgba(255, 255, 255, 0.82),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.64),
+    inset -1.5px -1.5px 3.5px rgba(15, 23, 42, 0.06);
+  --neu-nav-pill:
+    3px 3px 8px rgba(15, 23, 42, 0.09),
+    -3px -3px 8px rgba(255, 255, 255, 0.66),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.54),
+    inset -1.5px -1.5px 3px rgba(15, 23, 42, 0.04);
+  --neu-btn-solid:
+    4px 4px 11px rgba(15, 23, 42, 0.2),
+    -3.5px -3.5px 9px rgba(255, 255, 255, 0.65),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.28),
+    inset -1.5px -1.5px 3.5px rgba(0, 0, 0, 0.14);
+  --neu-btn-solid-hover:
+    6px 6px 15px rgba(15, 23, 42, 0.24),
+    -4.5px -4.5px 11px rgba(255, 255, 255, 0.72),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.34),
+    inset -1.5px -1.5px 3.5px rgba(0, 0, 0, 0.16);
+  --neu-pressed:
+    inset 2.5px 2.5px 6px rgba(15, 23, 42, 0.15),
+    inset -2.5px -2.5px 6px rgba(255, 255, 255, 0.68);
+  --neu-pressed-solid:
+    inset 2.5px 2.5px 7px rgba(0, 0, 0, 0.26),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.18);
+  --neu-recessed:
+    inset 3px 3px 7px rgba(15, 23, 42, 0.11),
+    inset -3px -3px 7px rgba(255, 255, 255, 0.86),
+    0 1px 1.5px rgba(255, 255, 255, 0.75);
+  --neu-recessed-hover:
+    inset 3.5px 3.5px 8px rgba(15, 23, 42, 0.13),
+    inset -3.5px -3.5px 8px rgba(255, 255, 255, 0.88),
+    0 1px 1.5px rgba(255, 255, 255, 0.8);
+  --neu-recessed-focus:
+    inset 2.5px 2.5px 6px rgba(15, 23, 42, 0.1),
+    inset -2.5px -2.5px 6px rgba(255, 255, 255, 0.86),
+    0 0 0 2.5px var(--brand-ring, rgba(108, 125, 138, 0.3));
+  --neu-navbar:
+    0 10px 28px -6px rgba(15, 23, 42, 0.12),
+    -4px -4px 16px rgba(255, 255, 255, 0.72),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.78),
+    inset -1.5px -1.5px 3px rgba(15, 23, 42, 0.045);
+  --neu-sidebar:
+    10px 10px 26px rgba(15, 23, 42, 0.13),
+    -6px -6px 18px rgba(255, 255, 255, 0.82),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.68),
+    inset -1.5px -1.5px 3.5px rgba(15, 23, 42, 0.045);
+  --neu-dock:
+    0 -8px 20px -4px rgba(15, 23, 42, 0.11),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.86);
+}
+
+html.dark,
+body.dark,
+.dark {
+  --neu-extrude-lg:
+    10px 10px 24px rgba(8, 12, 16, 0.58),
+    -7px -7px 16px rgba(255, 255, 255, 0.075),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.11),
+    inset -1.5px -1.5px 3.5px rgba(8, 12, 16, 0.34);
+  --neu-extrude-md:
+    6px 6px 16px rgba(8, 12, 16, 0.52),
+    -5px -5px 13px rgba(255, 255, 255, 0.07),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.1),
+    inset -1.5px -1.5px 3.5px rgba(8, 12, 16, 0.3);
+  --neu-extrude-md-hover:
+    9px 9px 22px rgba(8, 12, 16, 0.62),
+    -7px -7px 16px rgba(255, 255, 255, 0.09),
+    inset 1.5px 1.5px 4px rgba(255, 255, 255, 0.13),
+    inset -1.5px -1.5px 4px rgba(8, 12, 16, 0.36);
+  --neu-extrude-sm:
+    3.5px 3.5px 9px rgba(8, 12, 16, 0.48),
+    -3px -3px 8px rgba(255, 255, 255, 0.07),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.12),
+    inset -1.5px -1.5px 3px rgba(8, 12, 16, 0.26);
+  --neu-extrude-sm-hover:
+    5px 5px 12px rgba(8, 12, 16, 0.56),
+    -4px -4px 10px rgba(255, 255, 255, 0.088),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.15),
+    inset -1.5px -1.5px 3.5px rgba(8, 12, 16, 0.32);
+  --neu-nav-pill:
+    3.5px 3.5px 9px rgba(8, 12, 16, 0.46),
+    -3px -3px 8px rgba(255, 255, 255, 0.07),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.12),
+    inset -1.5px -1.5px 3px rgba(8, 12, 16, 0.26);
+  --neu-btn-solid:
+    4px 4px 11px rgba(8, 12, 16, 0.52),
+    -3px -3px 8px rgba(255, 255, 255, 0.08),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.22),
+    inset -1.5px -1.5px 3.5px rgba(0, 0, 0, 0.26);
+  --neu-btn-solid-hover:
+    6px 6px 15px rgba(8, 12, 16, 0.6),
+    -4px -4px 10px rgba(255, 255, 255, 0.1),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.28),
+    inset -1.5px -1.5px 3.5px rgba(0, 0, 0, 0.3);
+  --neu-pressed:
+    inset 2.5px 2.5px 7px rgba(8, 12, 16, 0.56),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.08);
+  --neu-pressed-solid:
+    inset 2.5px 2.5px 7px rgba(0, 0, 0, 0.42),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.12);
+  --neu-recessed:
+    inset 3px 3px 8px rgba(8, 12, 16, 0.52),
+    inset -3px -3px 7px rgba(255, 255, 255, 0.075),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  --neu-recessed-hover:
+    inset 4px 4px 9px rgba(8, 12, 16, 0.58),
+    inset -3px -3px 8px rgba(255, 255, 255, 0.085),
+    0 1px 0 rgba(255, 255, 255, 0.075);
+  --neu-recessed-focus:
+    inset 3px 3px 8px rgba(8, 12, 16, 0.56),
+    inset -3px -3px 7px rgba(255, 255, 255, 0.07),
+    0 0 0 2.5px var(--brand-ring, rgba(41, 161, 156, 0.4));
+  --neu-navbar:
+    0 12px 30px -6px rgba(6, 10, 15, 0.56),
+    -4px -4px 14px rgba(255, 255, 255, 0.055),
+    inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.13),
+    inset -1.5px -1.5px 3px rgba(6, 10, 15, 0.34);
+  --neu-sidebar:
+    12px 12px 28px rgba(8, 12, 16, 0.62),
+    -6px -6px 16px rgba(255, 255, 255, 0.065),
+    inset 1.5px 1.5px 3.5px rgba(255, 255, 255, 0.11),
+    inset -1.5px -1.5px 3.5px rgba(8, 12, 16, 0.36);
+  --neu-dock:
+    0 -10px 24px -4px rgba(8, 12, 16, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+/* 1. Floating Curved Frosted Top Navbar & Controls (Zero Color Changes) */
+#top-navbar {
+  box-shadow: var(--neu-navbar) !important;
+  background-clip: padding-box;
+}
+
+#global-search-trigger {
+  box-shadow: var(--neu-recessed) !important;
+  background-clip: padding-box;
+}
+
+#global-search-trigger:hover {
+  box-shadow: var(--neu-recessed-hover) !important;
+}
+
+#global-search-trigger:active {
+  box-shadow: var(--neu-pressed) !important;
+}
+
+#global-search-trigger kbd {
+  box-shadow: var(--neu-extrude-sm) !important;
+}
+
+#navbar-toggle-sidebar,
+#top-navbar .theme-dropdown-trigger,
+#notifications-button,
+#navbar-profile-trigger,
+#top-navbar button[aria-label="Search"] {
+  box-shadow: var(--neu-extrude-sm) !important;
+  background-clip: padding-box;
+}
+
+#navbar-toggle-sidebar:hover,
+#top-navbar .theme-dropdown-trigger:hover,
+#notifications-button:hover,
+#navbar-profile-trigger:hover,
+#top-navbar button[aria-label="Search"]:hover {
+  box-shadow: var(--neu-extrude-sm-hover) !important;
+}
+
+#navbar-toggle-sidebar:active,
+#notifications-button:active,
+#navbar-profile-trigger:active,
+#top-navbar button[aria-label="Search"]:active {
+  box-shadow: var(--neu-pressed) !important;
+}
+
+#ai-assistant-toggle-button {
+  box-shadow: var(--neu-btn-solid) !important;
+  background-clip: padding-box;
+}
+
+#ai-assistant-toggle-button:hover {
+  box-shadow: var(--neu-btn-solid-hover) !important;
+}
+
+#ai-assistant-toggle-button:active {
+  box-shadow: var(--neu-pressed-solid) !important;
+}
+
+/* 2. Floating Curved Box Sidebar & Items (Preserves Light Gradient & Dark Pattern Backdrop) */
+#sidebar-navigation {
+  box-shadow: var(--neu-sidebar) !important;
+  background-clip: padding-box;
+}
+
+#sidebar-navigation .w-9.h-9.rounded-xl,
+#sidebar-toggle-button,
+#sidebar-toggle-button-collapsed,
+#nav-item-profile-top {
+  box-shadow: var(--neu-nav-pill) !important;
+  background-clip: padding-box;
+}
+
+#sidebar-toggle-button:hover,
+#sidebar-toggle-button-collapsed:hover,
+#nav-item-profile-top:hover {
+  box-shadow: var(--neu-extrude-sm-hover) !important;
+}
+
+#sidebar-toggle-button:active,
+#sidebar-toggle-button-collapsed:active,
+#nav-item-profile-top:active {
+  box-shadow: var(--neu-pressed) !important;
+}
+
+#sidebar-navigation button[id^="nav-item-"]:not(#nav-item-profile-top) {
+  background-clip: padding-box;
+  transition: box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#sidebar-navigation button[id^="nav-item-"]:not(#nav-item-profile-top):not(:has(> div[class*="inset-0"])):hover {
+  box-shadow: var(--neu-nav-pill) !important;
+}
+
+#sidebar-navigation button[id^="nav-item-"]:not(#nav-item-profile-top):not(:has(> div[class*="inset-0"])):active {
+  box-shadow: var(--neu-pressed) !important;
+}
+
+#sidebar-navigation button[id^="nav-item-"] > div[class*="inset-0"] {
+  box-shadow: var(--neu-nav-pill) !important;
+  background-clip: padding-box;
+}
+
+/* 3. Mobile Bottom Navigation Dock & Sheets */
+#mobile-bottom-navigation {
+  box-shadow: var(--neu-dock) !important;
+}
+
+#mobile-bottom-navigation button[id^="mobile-nav-"] {
+  background-clip: padding-box;
+}
+
+#mobile-bottom-navigation button[id^="mobile-nav-"]:active {
+  box-shadow: var(--neu-pressed) !important;
+}
+
+#mobile-bottom-navigation button[id^="mobile-nav-"].font-bold {
+  box-shadow: var(--neu-recessed) !important;
+}
+
+/* 4. Cards, Banners, Blocks, Bento Cards, Modals & Dropdown Panels */
+.theme-header-banner,
+.theme-dashboard-block,
+.theme-section-card,
+.bento-card,
+.high-density-card,
+.hotel-card,
+.surface-canvas,
+[data-timetable-card],
+.timetable-card,
+[data-attendance-card] {
+  box-shadow: var(--neu-extrude-md) !important;
+  background-clip: padding-box;
+}
+
+.theme-dashboard-block:hover,
+.bento-card:hover,
+.high-density-card:hover,
+.hotel-card:hover,
+.surface-canvas:hover,
+[data-timetable-card]:hover,
+.timetable-card:hover,
+[data-attendance-card]:hover {
+  box-shadow: var(--neu-extrude-md-hover) !important;
+}
+
+.theme-dropdown-panel,
+#command-palette-modal,
+[role="dialog"] {
+  box-shadow: var(--neu-extrude-lg) !important;
+  background-clip: padding-box;
+}
+
+/* Global module cards inside main viewport (shadow-only; never touches background or border colors) */
+#main-module-viewport :is(div, section, article, aside, form):is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(
+  .bg-white,
+  .bg-white\/90,
+  .bg-white\/80,
+  .bg-white\/70,
+  .bg-slate-50,
+  .bg-slate-800,
+  .bg-slate-900
+):not(.depth-input-container):not([role="radiogroup"]):not([data-segmented-toggle]) {
+  box-shadow: var(--neu-extrude-md);
+}
+
+/* Refined softer elevation for nested inner cards to avoid muddy double shadows */
+#main-module-viewport :is(.bento-card, .theme-section-card, .theme-dashboard-block, .theme-header-banner, .high-density-card, .hotel-card, .bg-white, .bg-slate-800, .bg-slate-900)
+  :is(div, section, article):is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(
+    .bg-white,
+    .bg-white\/90,
+    .bg-white\/80,
+    .bg-slate-50,
+    .bg-slate-50\/80,
+    .bg-slate-100
+  ):not(.depth-input-container):not([role="radiogroup"]):not([data-segmented-toggle]) {
+  box-shadow: var(--neu-extrude-sm);
+}
+
+/* 5. Buttons & Interactive Controls (Shadow-only; preserves exact button colors & gradients) */
+.theme-btn-soft,
+button.bg-slate-100:not([role="radio"]):not(.no-theme-btn),
+button.bg-slate-50:not([role="radio"]):not(.no-theme-btn),
+button.bg-slate-200:not([role="radio"]):not(.no-theme-btn),
+button.bg-\[\#CBD5E1\]:not([role="radio"]):not(.no-theme-btn),
+#main-module-viewport button.bg-white:not([role="radio"]):not(.no-theme-btn) {
+  box-shadow: var(--neu-extrude-sm) !important;
+}
+
+.theme-btn-soft:hover,
+button.bg-slate-100:not([role="radio"]):not(.no-theme-btn):hover,
+button.bg-slate-50:not([role="radio"]):not(.no-theme-btn):hover,
+button.bg-slate-200:not([role="radio"]):not(.no-theme-btn):hover,
+button.bg-\[\#CBD5E1\]:not([role="radio"]):not(.no-theme-btn):hover,
+#main-module-viewport button.bg-white:not([role="radio"]):not(.no-theme-btn):hover {
+  box-shadow: var(--neu-extrude-sm-hover) !important;
+}
+
+.theme-btn-soft:active,
+button.bg-slate-100:not([role="radio"]):not(.no-theme-btn):active,
+button.bg-slate-50:not([role="radio"]):not(.no-theme-btn):active,
+button.bg-slate-200:not([role="radio"]):not(.no-theme-btn):active,
+button.bg-\[\#CBD5E1\]:not([role="radio"]):not(.no-theme-btn):active,
+#main-module-viewport button.bg-white:not([role="radio"]):not(.no-theme-btn):active {
+  box-shadow: var(--neu-pressed) !important;
+}
+
+.surface-brand,
+button.bg-brand,
+button.bg-brand-gradient,
+button.bg-\[\#29a19c\],
+button.bg-slate-900:not(.no-theme-btn),
+button.bg-slate-800:not(.no-theme-btn),
+button.bg-indigo-600,
+button.bg-emerald-600,
+button.bg-blue-600,
+button.bg-rose-600,
+button.bg-amber-600,
+button.bg-violet-600,
+button.bg-teal-600 {
+  box-shadow: var(--neu-btn-solid) !important;
+}
+
+.surface-brand:hover,
+button.bg-brand:hover,
+button.bg-brand-gradient:hover,
+button.bg-\[\#29a19c\]:hover,
+button.bg-slate-900:not(.no-theme-btn):hover,
+button.bg-slate-800:not(.no-theme-btn):hover,
+button.bg-indigo-600:hover,
+button.bg-emerald-600:hover,
+button.bg-blue-600:hover,
+button.bg-rose-600:hover,
+button.bg-amber-600:hover,
+button.bg-violet-600:hover,
+button.bg-teal-600:hover {
+  box-shadow: var(--neu-btn-solid-hover) !important;
+}
+
+.surface-brand:active,
+button.bg-brand:active,
+button.bg-brand-gradient:active,
+button.bg-\[\#29a19c\]:active,
+button.bg-slate-900:not(.no-theme-btn):active,
+button.bg-slate-800:not(.no-theme-btn):active,
+button.bg-indigo-600:active,
+button.bg-emerald-600:active,
+button.bg-blue-600:active,
+button.bg-rose-600:active,
+button.bg-amber-600:active,
+button.bg-violet-600:active,
+button.bg-teal-600:active {
+  box-shadow: var(--neu-pressed-solid) !important;
+}
+
+/* 6. Segmented Controls & Tab Switchers (Recessed Track + Raised Active Pill) */
+[data-segmented-toggle],
+[role="radiogroup"] {
+  box-shadow: var(--neu-recessed) !important;
+}
+
+[data-segmented-toggle] [role="radio"][aria-checked="true"],
+[role="radiogroup"] [role="radio"][aria-checked="true"] {
+  box-shadow: var(--neu-extrude-sm) !important;
+}
+

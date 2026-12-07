@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Search,
@@ -49,7 +49,44 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const [showNotificationMenu, setShowNotificationMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const notificationMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
   const [selectedTerm, setSelectedTerm] = useState('Fall 2026');
+
+  useEffect(() => {
+    if (!showUserMenu && !showNotificationMenu) return;
+
+    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (showUserMenu && userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setShowUserMenu(false);
+      }
+      if (
+        showNotificationMenu &&
+        notificationMenuRef.current &&
+        !notificationMenuRef.current.contains(target)
+      ) {
+        setShowNotificationMenu(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowUserMenu(false);
+        setShowNotificationMenu(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showUserMenu, showNotificationMenu]);
   const [notifTab, setNotifTab] = useState<'notifications' | 'requests'>('notifications');
   const [requestTypeFilter, setRequestTypeFilter] = useState<
     'all' | 'director' | 'faculty' | 'student_signup' | 'student_registration' | 'lecture_cover'
@@ -306,7 +343,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header
       id="top-navbar"
-      className="relative h-16 bg-[#E2E4E9] dark:bg-[#435055] border-b border-slate-300/60 dark:border-[#55666d] px-2 sm:px-3 md:px-5 flex items-center justify-between gap-1.5 sm:gap-2 z-30 shrink-0 sticky top-0 transition-colors duration-200"
+      className="pointer-events-auto relative h-16 w-full rounded-3xl bg-transparent backdrop-blur-xl border border-white/65 dark:border-white/15 px-3 sm:px-4 md:px-5 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 transition-all duration-200"
     >
       {/* Left section: Toggle Hamburger + Breadcrumbs / Current Module */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0 relative z-10">
@@ -417,7 +454,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </button>
 
         {/* Notification Bell */}
-        <div className="relative shrink-0">
+        <div ref={notificationMenuRef} className="relative shrink-0">
           <button
             id="notifications-button"
             onClick={() => {
@@ -859,7 +896,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* User Account Menu with Settings & Profile */}
-        <div className="relative shrink-0">
+        <div ref={userMenuRef} className="relative shrink-0">
           <button
             id="navbar-profile-trigger"
             onClick={() => {

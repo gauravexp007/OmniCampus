@@ -352,7 +352,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
     <nav
       id="mobile-bottom-navigation"
       aria-label="Mobile Navigation"
-      className="fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-[#27323a] border-t border-slate-200 dark:border-[#55666d] px-2 py-1.5 flex items-center justify-around md:hidden shadow-[0_-4px_20px_rgba(0,0,0,0.2)] pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
+      className="fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-[#27323a] border-t border-slate-200 dark:border-[#55666d] px-2 py-1.5 flex items-center justify-around gap-1 md:hidden shadow-[0_-4px_20px_rgba(0,0,0,0.2)] pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
     >
       {/* 1. Insights Button */}
       <button

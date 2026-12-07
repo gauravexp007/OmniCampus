@@ -27,7 +27,6 @@ import {
 import { ERPModuleId, UserRole } from '../../types';
 import { cn } from '../../lib/utils';
 import { useERP } from '../../context/ERPContext';
-import { ThemeToggleButton } from '../common/ThemeToggleButton';
 import { prefetchModule } from '../../utils/moduleLoader';
 import sidebarBackdropImg from '../../assets/images/sidebar_unsplash_backdrop.jpg';
 
@@ -98,13 +97,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   ];
 
   const currentRole: UserRole = role || 'Admin';
-  const filteredItems = navItems.filter((item) => item.roles.includes(currentRole));
+  const filteredItems = navItems.filter((item) => item.id !== 'settings' && item.roles.includes(currentRole));
 
   return (
     <aside
       id="sidebar-navigation"
       className={cn(
-        'relative hidden md:flex flex-col h-full bg-gray-200 dark:bg-slate-900 border-r border-gray-300 dark:border-white/15 text-black dark:text-white transition-all duration-300 ease-in-out select-none z-30 shrink-0 shadow-xs overflow-hidden',
+        'relative hidden md:flex flex-col my-3 ml-3 h-[calc(100%-1.5rem)] rounded-3xl bg-gray-200 dark:bg-slate-900 border border-gray-300 dark:border-white/15 text-black dark:text-white transition-all duration-300 ease-in-out select-none z-30 shrink-0 shadow-xs overflow-hidden',
         isCollapsed ? 'w-[70px]' : 'w-[250px]'
       )}
     >
@@ -124,10 +123,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       {/* Brand Header */}
       <div className={cn(
-        'h-16 flex items-center border-b border-gray-300/90 dark:border-white/15 transition-all duration-200 overflow-hidden shrink-0 relative z-10',
-        isCollapsed ? 'justify-center px-1' : 'justify-between px-4'
+        'h-16 flex items-center border-b border-gray-300/90 dark:border-white/15 transition-all duration-200 overflow-visible shrink-0 relative z-10',
+        isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
       )}>
-        <div className="flex items-center gap-2.5 overflow-hidden min-w-0">
+        <div className="flex items-center gap-2.5 overflow-visible min-w-0">
           <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold transition-transform duration-200 hover:scale-105">
             <StarlineBurstIcon className="w-5 h-5 text-black dark:text-white" />
           </div>
@@ -158,7 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       {/* When collapsed: small centered toggle button right under brand */}
       {isCollapsed && (
-        <div className="flex justify-center pt-2 pb-1 shrink-0 overflow-hidden relative z-10">
+        <div className="flex justify-center pt-2 pb-1 shrink-0 overflow-visible relative z-10">
           <button
             id="sidebar-toggle-button-collapsed"
             onClick={onToggleCollapse}
@@ -171,7 +170,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       )}
 
       {/* User Profile Card */}
-      <div className={cn('py-2.5 transition-all duration-200 shrink-0 overflow-hidden relative z-10', isCollapsed ? 'px-1' : 'px-3')}>
+      <div className={cn('py-3 transition-all duration-200 shrink-0 overflow-visible relative z-10', isCollapsed ? 'px-2' : 'px-3.5')}>
         <button
           id="nav-item-profile-top"
           onClick={() => onSelectModule('profile')}
@@ -179,7 +178,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           onFocus={() => prefetchModule('profile')}
           onTouchStart={() => prefetchModule('profile')}
           className={cn(
-            'no-theme-btn group relative flex items-center w-full rounded-2xl transition-all duration-200 text-left cursor-pointer border overflow-hidden',
+            'no-theme-btn group relative flex items-center w-full rounded-2xl transition-all duration-200 text-left cursor-pointer border overflow-visible',
             currentModule === 'profile'
               ? 'bg-gray-300/95 dark:bg-white/20 text-black dark:text-white border-gray-400/80 dark:border-white/35 shadow-sm font-bold backdrop-blur-md'
               : 'border-gray-300/90 dark:border-white/20 bg-white/55 dark:bg-white/[0.08] hover:bg-gray-300/60 dark:hover:bg-white/[0.15] hover:border-gray-400/80 dark:hover:border-white/35 text-black dark:text-white backdrop-blur-md shadow-xs',
@@ -223,22 +222,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       {/* Navigation List Organized in Clean Structure */}
       <div className={cn(
-        'flex-1 overflow-y-auto overflow-x-hidden py-2 space-y-3 scrollbar-thin transition-all duration-200 relative z-10',
-        isCollapsed ? 'px-1' : 'px-3'
+        'flex-1 overflow-y-auto overflow-x-hidden py-2.5 space-y-3.5 scrollbar-thin transition-all duration-200 relative z-10',
+        isCollapsed ? 'px-2' : 'px-3.5'
       )}>
         {categories.map((cat) => {
           const items = filteredItems.filter((i) => i.category === cat.key);
           if (items.length === 0) return null;
 
           return (
-            <div key={cat.key} className="space-y-1 overflow-hidden">
+            <div key={cat.key} className="space-y-1.5 overflow-visible">
               {!isCollapsed && (
                 <p className="px-3 text-[10px] font-bold tracking-wider uppercase text-black/70 dark:text-slate-200/80 mb-1 overflow-hidden whitespace-nowrap">
                   {cat.label}
                 </p>
               )}
 
-              <div className="space-y-1 overflow-hidden">
+              <div className="space-y-1.5 overflow-visible">
                 {items.map((item) => {
                   const Icon = item.icon;
                   const isActive =
@@ -255,7 +254,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       onTouchStart={() => prefetchModule(item.id)}
                       whileTap={{ scale: 0.96 }}
                       className={cn(
-                        'no-theme-btn group relative flex items-center rounded-2xl text-xs font-semibold transition-all duration-200 cursor-pointer select-none overflow-hidden',
+                        'no-theme-btn group relative flex items-center rounded-2xl text-xs font-semibold transition-all duration-200 cursor-pointer select-none',
                         isActive
                           ? 'text-black dark:text-white font-extrabold'
                           : 'text-black dark:text-white/90 hover:bg-black/[0.06] dark:hover:bg-white/10 hover:text-black dark:hover:text-white',
@@ -323,7 +322,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
                       {/* Clean Floating Tooltip when collapsed */}
                       {isCollapsed && (
-                        <div className="fixed left-[76px] px-2.5 py-1.5 bg-slate-900/95 backdrop-blur-md text-white text-xs font-semibold rounded-xl shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all duration-150 z-50 whitespace-nowrap border border-white/10">
+                        <div className="fixed left-[90px] px-2.5 py-1.5 bg-slate-900/95 backdrop-blur-md text-white text-xs font-semibold rounded-xl shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all duration-150 z-50 whitespace-nowrap border border-white/10">
                           {item.label}
                         </div>
                       )}
@@ -336,17 +335,69 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         })}
       </div>
 
-      {/* Sidebar Footer with Animated Dark Mode Toggle */}
-      <div className={cn(
-        'p-3 border-t border-gray-300/90 dark:border-white/15 bg-gray-200/45 dark:bg-black/25 flex items-center gap-2 shrink-0 transition-all duration-200 overflow-hidden relative z-10 backdrop-blur-xs',
-        isCollapsed ? 'justify-center px-1' : 'justify-between'
-      )}>
-        {!isCollapsed && (
-          <span className="text-[11px] font-bold text-black dark:text-white/90 whitespace-nowrap overflow-hidden">
-            Theme Mode
-          </span>
+      {/* Sidebar Footer with Settings Icon Button */}
+      <div
+        className={cn(
+          'p-2.5 border-t border-gray-300/90 dark:border-white/15 bg-gray-200/45 dark:bg-black/25 flex items-center shrink-0 transition-all duration-200 overflow-visible relative z-10 backdrop-blur-xs',
+          isCollapsed ? 'justify-center px-2' : 'justify-start px-3.5'
         )}
-        <ThemeToggleButton size="sm" />
+      >
+        <motion.button
+          id="nav-item-settings"
+          type="button"
+          onClick={() => onSelectModule('settings')}
+          onMouseEnter={() => prefetchModule('settings')}
+          onFocus={() => prefetchModule('settings')}
+          onTouchStart={() => prefetchModule('settings')}
+          whileTap={{ scale: 0.96 }}
+          aria-label="System Settings"
+          title="System Settings"
+          className={cn(
+            'no-theme-btn group relative flex items-center rounded-2xl text-xs font-semibold transition-all duration-200 cursor-pointer select-none',
+            currentModule === 'settings'
+              ? 'text-black dark:text-white font-extrabold'
+              : 'text-black dark:text-white/90 hover:bg-black/[0.06] dark:hover:bg-white/10 hover:text-black dark:hover:text-white',
+            isCollapsed
+              ? 'w-11 h-11 mx-auto justify-center p-0 shrink-0'
+              : 'w-full px-3.5 py-2.5 gap-2.5 justify-start'
+          )}
+        >
+          {currentModule === 'settings' && (
+            <motion.div
+              layoutId="activeSidebarIndicator"
+              transition={{
+                type: 'spring',
+                stiffness: 450,
+                damping: 34,
+              }}
+              className="absolute inset-0 bg-gray-300/95 dark:bg-white/20 rounded-2xl shadow-xs dark:shadow-md border border-gray-400/75 dark:border-white/30 dark:backdrop-blur-md z-0"
+            />
+          )}
+
+          <div className="relative z-10 flex items-center justify-center">
+            <Settings
+              className={cn(
+                isCollapsed ? 'w-5 h-5' : 'w-4 h-4',
+                'shrink-0 transition-transform duration-300 group-hover:rotate-45',
+                currentModule === 'settings'
+                  ? 'text-black dark:text-white'
+                  : 'text-black/80 dark:text-slate-200 group-hover:text-black dark:group-hover:text-white'
+              )}
+            />
+          </div>
+
+          {!isCollapsed && (
+            <span className="relative z-10 truncate whitespace-nowrap overflow-hidden font-semibold text-black dark:text-white">
+              Settings
+            </span>
+          )}
+
+          {isCollapsed && (
+            <div className="fixed left-[90px] px-2.5 py-1.5 bg-slate-900/95 backdrop-blur-md text-white text-xs font-semibold rounded-xl shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all duration-150 z-50 whitespace-nowrap border border-white/10">
+              Settings
+            </div>
+          )}
+        </motion.button>
       </div>
     </aside>
   );

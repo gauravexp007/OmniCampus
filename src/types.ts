@@ -402,6 +402,9 @@ export interface AppNotification {
     designation?: string;
     employeeId?: string;
     requestStatus?: ApprovalStatus;
+    reviewedBy?: string;
+    reviewedAt?: string;
+    rejectedReason?: string;
     authProvider?: 'password' | 'google';
     createdAt?: string;
   };

@@ -28,6 +28,7 @@ import {
   isDesignatedAdminEmail,
   getAdminDisplayName,
 } from '../../lib/adminConfig';
+import { isVerifiedAdminDecision, type RoleDecisionMetadata } from '../../utils/approvalHelpers';
 import { RequestableUserRole, UserRole } from '../../types';
 import { useERP } from '../../context/ERPContext';
 import { getSketchAvatar } from '../../utils/sketchAvatars';
@@ -633,25 +634,62 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
             const nowIso = new Date().toISOString();
 
             if (existingStatus === 'pending' || existingStatus === 'rejected') {
-              // Preserve pending/rejected gate and ensure Admin notification is delivered for pending accounts
-              if (existingStatus === 'pending') {
-                const pendingRole: RequestableUserRole =
-                  data.requestedRole === 'Director' || existingRole === 'Director'
-                    ? 'Director'
-                    : data.requestedRole === 'Faculty' || existingRole === 'Faculty'
-                    ? 'Faculty'
-                    : 'Student';
-                await dispatchSignupApprovalRequest({
-                  uid: firebaseUser.uid,
-                  name: data.name || firebaseUser.displayName || pendingRole,
-                  email: data.email || firebaseUser.email || trimmedEmail,
-                  requestedRole: pendingRole,
-                  department: data.department || department || 'Computer Science & Engineering',
-                  designation: data.designation || (pendingRole === 'Director' ? 'Director' : pendingRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
-                  employeeId: data.idNumber || data.employeeId || data.facultyId || '',
-                  authProvider: data.authProvider === 'google' ? 'google' : 'password',
-                  nowIso: data.signupRequestAt || data.createdAt || nowIso,
-                });
+              // Check if Admin already approved this account via decision doc before treating as pending
+              let alreadyApprovedMeta: RoleDecisionMetadata | null = null;
+              try {
+                const reqNotifSnap = await getDoc(doc(db, 'notifications', `role-req-${firebaseUser.uid}`));
+                if (reqNotifSnap.exists()) {
+                  const meta = (reqNotifSnap.data()?.metadata || null) as RoleDecisionMetadata | null;
+                  if (isVerifiedAdminDecision(meta) && meta?.requestStatus === 'approved') {
+                    alreadyApprovedMeta = meta;
+                  }
+                }
+              } catch {
+                // Non-blocking
+              }
+
+              if (alreadyApprovedMeta) {
+                await setDoc(
+                  userDocRef,
+                  {
+                    role: alreadyApprovedMeta.requestedRole || existingRole,
+                    approvalStatus: 'approved',
+                    approvedBy: alreadyApprovedMeta.reviewedBy || '',
+                    approvedAt: alreadyApprovedMeta.reviewedAt || nowIso,
+                    rejectedReason: '',
+                    ...(alreadyApprovedMeta.employeeId ? { idNumber: alreadyApprovedMeta.employeeId } : {}),
+                    updatedAt: nowIso,
+                  },
+                  { merge: true }
+                ).catch(() => {});
+              } else if (existingStatus === 'pending') {
+                // Only ensure Admin notification exists if not already present (never overwrite Admin review)
+                let notifExists = false;
+                try {
+                  const checkSnap = await getDoc(doc(db, 'notifications', `role-req-${firebaseUser.uid}`));
+                  notifExists = checkSnap.exists();
+                } catch {
+                  notifExists = false;
+                }
+                if (!notifExists) {
+                  const pendingRole: RequestableUserRole =
+                    data.requestedRole === 'Director' || existingRole === 'Director'
+                      ? 'Director'
+                      : data.requestedRole === 'Faculty' || existingRole === 'Faculty'
+                      ? 'Faculty'
+                      : 'Student';
+                  await dispatchSignupApprovalRequest({
+                    uid: firebaseUser.uid,
+                    name: data.name || firebaseUser.displayName || pendingRole,
+                    email: data.email || firebaseUser.email || trimmedEmail,
+                    requestedRole: pendingRole,
+                    department: data.department || department || 'Computer Science & Engineering',
+                    designation: data.designation || (pendingRole === 'Director' ? 'Director' : pendingRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
+                    employeeId: data.idNumber || data.employeeId || data.facultyId || '',
+                    authProvider: data.authProvider === 'google' ? 'google' : 'password',
+                    nowIso: data.signupRequestAt || data.createdAt || nowIso,
+                  });
+                }
               }
             } else if (isStaffRole && !isExistingApprovedForChosen) {
               const defaultStaffId =
@@ -866,7 +904,36 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
           const nowIso = new Date().toISOString();
 
           if (existingStatus === 'pending' || existingStatus === 'rejected') {
-            if (existingStatus === 'pending') {
+            let alreadyApprovedMeta: RoleDecisionMetadata | null = null;
+            let notifExists = false;
+            try {
+              const reqNotifSnap = await getDoc(doc(db, 'notifications', `role-req-${firebaseUser.uid}`));
+              notifExists = reqNotifSnap.exists();
+              if (notifExists) {
+                const meta = (reqNotifSnap.data()?.metadata || null) as RoleDecisionMetadata | null;
+                if (isVerifiedAdminDecision(meta) && meta?.requestStatus === 'approved') {
+                  alreadyApprovedMeta = meta;
+                }
+              }
+            } catch {
+              // Non-blocking
+            }
+
+            if (alreadyApprovedMeta) {
+              await setDoc(
+                userDocRef,
+                {
+                  role: alreadyApprovedMeta.requestedRole || existingRole,
+                  approvalStatus: 'approved',
+                  approvedBy: alreadyApprovedMeta.reviewedBy || '',
+                  approvedAt: alreadyApprovedMeta.reviewedAt || nowIso,
+                  rejectedReason: '',
+                  ...(alreadyApprovedMeta.employeeId ? { idNumber: alreadyApprovedMeta.employeeId } : {}),
+                  updatedAt: nowIso,
+                },
+                { merge: true }
+              ).catch(() => {});
+            } else if (existingStatus === 'pending' && !notifExists) {
               const pendingRole: RequestableUserRole =
                 data.requestedRole === 'Director' || existingRole === 'Director'
                   ? 'Director'

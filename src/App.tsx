@@ -354,22 +354,24 @@ function ERPAppContent() {
 
       {/* Main App Workspace */}
       <div className="relative z-10 flex flex-col flex-1 min-w-0 h-full overflow-hidden bg-transparent transition-colors duration-200">
-        {/* Top Navbar */}
-        <Navbar
-          user={currentUser}
-          onOpenSearch={() => setIsCommandOpen(true)}
-          onToggleAiDrawer={() => setIsAiDrawerOpen((prev) => !prev)}
-          currentModule={currentModule}
-          onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
-          onSelectModule={handleSelectModule}
-          isSidebarCollapsed={isSidebarCollapsed}
-        />
+        {/* Floating Curved Frosted Top Navbar (overlies viewport so scrolled content blurs behind it) */}
+        <div className="pointer-events-none absolute top-0 left-0 right-0 z-30 pt-3 px-3">
+          <Navbar
+            user={currentUser}
+            onOpenSearch={() => setIsCommandOpen(true)}
+            onToggleAiDrawer={() => setIsAiDrawerOpen((prev) => !prev)}
+            currentModule={currentModule}
+            onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+            onSelectModule={handleSelectModule}
+            isSidebarCollapsed={isSidebarCollapsed}
+          />
+        </div>
 
         {/* Dynamic Module Canvas Area */}
         <main
           ref={mainViewportRef}
           id="main-module-viewport"
-          className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4 md:p-6 pb-24 md:pb-6 bg-transparent dark:bg-transparent transition-colors duration-200"
+          className="flex-1 h-full overflow-y-auto overscroll-contain pt-[88px] sm:pt-[92px] md:pt-[96px] px-3 sm:px-4 md:px-6 pb-24 md:pb-6 bg-transparent dark:bg-transparent transition-colors duration-200"
         >
           <div className="max-w-[1440px] mx-auto space-y-4 md:space-y-6">
             <motion.div

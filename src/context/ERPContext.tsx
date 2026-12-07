@@ -48,6 +48,11 @@ import { loginProfiles } from '../data/mockData';
 import { auth, db, ensureFreshFirebaseToken } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils/authHelpers';
+import {
+  mergeRoleApprovalRequest,
+  resolveEffectiveApprovalState,
+  type RoleDecisionMetadata,
+} from '../utils/approvalHelpers';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   getSketchAvatar,
@@ -507,14 +512,89 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               userRole = 'Student';
             }
 
-            const resolvedApprovalStatus: ApprovalStatus = isDesignatedAdmin
-              ? 'approved'
-              : data.approvalStatus === 'pending' || data.approvalStatus === 'rejected' || data.approvalStatus === 'approved'
-              ? data.approvalStatus
-              : 'approved';
+            let decisionMeta: RoleDecisionMetadata | null = null;
+            let approvedDirRecord: {
+              role?: UserRole;
+              approvedBy?: string;
+              approvedAt?: string;
+              idNumber?: string;
+            } | null = null;
+
+            if (!isDesignatedAdmin && (data.approvalStatus === 'pending' || data.approvalStatus === 'rejected')) {
+              try {
+                const reqNotifSnap = await getDoc(doc(db, 'notifications', `role-req-${user.uid}`));
+                if (reqNotifSnap.exists()) {
+                  decisionMeta = (reqNotifSnap.data()?.metadata || null) as RoleDecisionMetadata | null;
+                }
+              } catch {
+                // Non-blocking fallback
+              }
+
+              if (!decisionMeta || decisionMeta.requestStatus === 'pending') {
+                try {
+                  const targetDirColl =
+                    data.role === 'Faculty' || data.role === 'Director' ? 'faculty' : 'students';
+                  const dirSnap = await getDoc(doc(db, targetDirColl, user.uid));
+                  if (dirSnap.exists()) {
+                    const dirData = dirSnap.data() as Record<string, unknown>;
+                    if (dirData.approvalStatus === 'approved' && typeof dirData.approvedBy === 'string') {
+                      approvedDirRecord = {
+                        role:
+                          dirData.role === 'Director' || dirData.role === 'Faculty' || dirData.role === 'Student'
+                            ? (dirData.role as UserRole)
+                            : undefined,
+                        approvedBy: dirData.approvedBy,
+                        approvedAt: typeof dirData.approvedAt === 'string' ? dirData.approvedAt : undefined,
+                        idNumber:
+                          typeof dirData.employeeId === 'string'
+                            ? dirData.employeeId
+                            : typeof dirData.enrollmentNo === 'string'
+                            ? dirData.enrollmentNo
+                            : undefined,
+                      };
+                    }
+                  }
+                } catch {
+                  // Non-blocking fallback
+                }
+              }
+            }
+
+            const effectiveApproval = resolveEffectiveApprovalState({
+              isDesignatedAdmin,
+              userDocRole: userRole,
+              userDocStatus: data.approvalStatus,
+              userDocSignupRequestAt: data.signupRequestAt || data.createdAt,
+              userDocApprovedBy: data.approvedBy,
+              userDocApprovedAt: data.approvedAt,
+              userDocRejectedReason: data.rejectedReason,
+              userDocIdNumber: data.idNumber || data.employeeId || data.facultyId,
+              decisionMeta,
+              approvedDirectoryRecord: approvedDirRecord,
+            });
+
+            userRole = effectiveApproval.role;
+            const resolvedApprovalStatus: ApprovalStatus = effectiveApproval.approvalStatus;
             const isApprovedStaff =
               (userRole === 'Faculty' || userRole === 'Director') &&
               resolvedApprovalStatus === 'approved';
+
+            // Self-sync verified Admin decision back into own /users/{uid} document when needed
+            if (effectiveApproval.needsUserDocSelfSync) {
+              setDoc(
+                userDocRef,
+                {
+                  role: userRole,
+                  approvalStatus: resolvedApprovalStatus,
+                  approvedBy: effectiveApproval.approvedBy,
+                  approvedAt: effectiveApproval.approvedAt,
+                  rejectedReason: effectiveApproval.rejectedReason,
+                  ...(effectiveApproval.employeeId ? { idNumber: effectiveApproval.employeeId } : {}),
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true }
+              ).catch(() => {});
+            }
 
             // Replace empty, stock unsplash, or legacy cartoon default photos with Instagram-style empty silhouette
             const isDemoAvatar = isEmptyOrLegacyDefaultAvatar(data.avatar);
@@ -640,15 +720,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               role: userRole,
               approvalStatus: resolvedApprovalStatus,
               requestedRole: data.requestedRole,
-              rejectedReason: data.rejectedReason || '',
-              approvedBy: data.approvedBy || '',
-              approvedAt: data.approvedAt || '',
+              rejectedReason: effectiveApproval.rejectedReason || data.rejectedReason || '',
+              approvedBy: effectiveApproval.approvedBy || data.approvedBy || '',
+              approvedAt: effectiveApproval.approvedAt || data.approvedAt || '',
               email: data.email || user.email || '',
               avatar: cleanAvatar,
               department: data.department || 'Computer Science & Engineering',
               campus: data.campus || 'Main Tech Campus',
               unreadNotifications: data.unreadNotifications ?? 3,
-              idNumber: resolvedIdNumber,
+              idNumber: effectiveApproval.employeeId || resolvedIdNumber,
               phone: data.phone || '',
               isPhoneVerified: Boolean(data.isPhoneVerified),
               alternateEmail: data.alternateEmail || '',
@@ -745,127 +825,190 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Live listener on current user's profile doc so Admin approval unlocks Director/Faculty portals immediately
+  // Live listener on current user's profile doc AND Admin approval decision doc
+  // so Admin approval unlocks Student/Faculty/Director portals immediately in real time
   useEffect(() => {
     if (!firebaseUser) return;
     const userEmail = (firebaseUser.email || '').trim().toLowerCase();
     const isDesignatedAdmin = isDesignatedAdminEmail(userEmail);
     const userDocRef = doc(db, 'users', firebaseUser.uid);
+    const decisionDocRef = doc(db, 'notifications', `role-req-${firebaseUser.uid}`);
+
+    let latestUserDoc: Record<string, any> | null = null;
+    let latestDecisionMeta: RoleDecisionMetadata | null = null;
+    let decisionDocChecked = isDesignatedAdmin;
+    let decisionDocExists = false;
+
+    const applyMergedProfile = () => {
+      if (!latestUserDoc) return;
+      const data = latestUserDoc;
+      const baseRole: UserRole = isDesignatedAdmin
+        ? 'Admin'
+        : data.role === 'Director'
+        ? 'Director'
+        : data.role === 'Faculty'
+        ? 'Faculty'
+        : 'Student';
+
+      const effective = resolveEffectiveApprovalState({
+        isDesignatedAdmin,
+        userDocRole: baseRole,
+        userDocStatus: data.approvalStatus,
+        userDocSignupRequestAt: data.signupRequestAt || data.createdAt,
+        userDocApprovedBy: data.approvedBy,
+        userDocApprovedAt: data.approvedAt,
+        userDocRejectedReason: data.rejectedReason,
+        userDocIdNumber: data.idNumber || data.employeeId || data.facultyId,
+        decisionMeta: latestDecisionMeta,
+      });
+
+      const userRole = effective.role;
+      const resolvedApprovalStatus = effective.approvalStatus;
+      const cleanAvatar = isEmptyOrLegacyDefaultAvatar(data.avatar)
+        ? getSketchAvatar(userRole)
+        : data.avatar;
+
+      setRoleState(userRole);
+      setCustomProfile((prev) => ({
+        ...(prev || {
+          uid: firebaseUser.uid,
+          name: firebaseUser.displayName || 'Campus Member',
+          role: userRole,
+          email: firebaseUser.email || '',
+          avatar: cleanAvatar,
+          department: 'Computer Science & Engineering',
+          campus: 'Main Tech Campus',
+          unreadNotifications: 0,
+        }),
+        uid: firebaseUser.uid,
+        name: data.name || prev?.name || firebaseUser.displayName || 'Campus Member',
+        role: userRole,
+        approvalStatus: resolvedApprovalStatus,
+        requestedRole: data.requestedRole,
+        rejectedReason: effective.rejectedReason || '',
+        approvedBy: effective.approvedBy || '',
+        approvedAt: effective.approvedAt || '',
+        email: data.email || firebaseUser.email || '',
+        avatar: cleanAvatar,
+        department: data.department || prev?.department || 'Computer Science & Engineering',
+        campus: data.campus || prev?.campus || 'Main Tech Campus',
+        idNumber: effective.employeeId || data.idNumber || data.employeeId || data.facultyId || prev?.idNumber || '',
+        designation: data.designation || prev?.designation || '',
+        phone: data.phone || prev?.phone || '',
+        program: data.program || prev?.program || '',
+        semester: data.semester ?? prev?.semester,
+        address: data.address || prev?.address || '',
+        city: data.city || prev?.city || '',
+        mustChangePassword: Boolean(data.mustChangePassword),
+        registrationSource: data.registrationSource,
+        admissionId: data.admissionId,
+        passwordChangedAt: data.passwordChangedAt,
+      }));
+
+      // Self-sync own /users/{uid} when Admin approved via decision record
+      if (!isDesignatedAdmin && effective.needsUserDocSelfSync) {
+        setDoc(
+          userDocRef,
+          {
+            role: userRole,
+            approvalStatus: resolvedApprovalStatus,
+            approvedBy: effective.approvedBy,
+            approvedAt: effective.approvedAt,
+            rejectedReason: effective.rejectedReason,
+            ...(effective.employeeId ? { idNumber: effective.employeeId } : {}),
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      // Self-healing safety net: ONLY create role-req notification if it does not already exist
+      // (never overwrite an existing Admin approved/rejected decision back to pending!)
+      if (
+        !isDesignatedAdmin &&
+        resolvedApprovalStatus === 'pending' &&
+        decisionDocChecked &&
+        !decisionDocExists &&
+        syncedPendingNotifUidRef.current !== firebaseUser.uid
+      ) {
+        syncedPendingNotifUidRef.current = firebaseUser.uid;
+        const reqRole: RequestableUserRole =
+          data.requestedRole === 'Director' || userRole === 'Director'
+            ? 'Director'
+            : data.requestedRole === 'Faculty' || userRole === 'Faculty'
+            ? 'Faculty'
+            : 'Student';
+        const reqName = data.name || firebaseUser.displayName || reqRole;
+        const reqEmail = data.email || firebaseUser.email || '';
+        const reqDept = data.department || 'Computer Science & Engineering';
+        const reqId = data.idNumber || data.employeeId || data.facultyId || '';
+        const reqCreated = data.signupRequestAt || data.createdAt || new Date().toISOString();
+
+        setDoc(
+          decisionDocRef,
+          {
+            id: `role-req-${firebaseUser.uid}`,
+            recipientRole: 'Admin',
+            title: `New ${reqRole} Account Request`,
+            desc: `${reqName} (${reqEmail}) requested ${reqRole} access in ${reqDept}.`,
+            time: 'Just now',
+            timestamp: Date.now(),
+            read: false,
+            type: 'role_request',
+            createdByUid: firebaseUser.uid,
+            metadata: {
+              requestUid: firebaseUser.uid,
+              requestedRole: reqRole,
+              applicantName: reqName,
+              applicantEmail: reqEmail,
+              department: reqDept,
+              designation:
+                data.designation ||
+                (reqRole === 'Director' ? 'Director' : reqRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
+              employeeId: reqId,
+              requestStatus: 'pending',
+              authProvider: data.authProvider === 'google' ? 'google' : 'password',
+              createdAt: reqCreated,
+            },
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+    };
 
     const unsubUserDoc = onSnapshot(
       userDocRef,
       (snap) => {
         if (!snap.exists()) return;
-        const data = snap.data();
-        const userRole: UserRole = isDesignatedAdmin
-          ? 'Admin'
-          : data.role === 'Director'
-          ? 'Director'
-          : data.role === 'Faculty'
-          ? 'Faculty'
-          : 'Student';
-        const resolvedApprovalStatus: ApprovalStatus = isDesignatedAdmin
-          ? 'approved'
-          : data.approvalStatus === 'pending' || data.approvalStatus === 'rejected' || data.approvalStatus === 'approved'
-          ? data.approvalStatus
-          : 'approved';
-        const cleanAvatar = isEmptyOrLegacyDefaultAvatar(data.avatar)
-          ? getSketchAvatar(userRole)
-          : data.avatar;
-
-        setRoleState(userRole);
-        setCustomProfile((prev) => ({
-          ...(prev || {
-            uid: firebaseUser.uid,
-            name: firebaseUser.displayName || 'Campus Member',
-            role: userRole,
-            email: firebaseUser.email || '',
-            avatar: cleanAvatar,
-            department: 'Computer Science & Engineering',
-            campus: 'Main Tech Campus',
-            unreadNotifications: 0,
-          }),
-          uid: firebaseUser.uid,
-          name: data.name || prev?.name || firebaseUser.displayName || 'Campus Member',
-          role: userRole,
-          approvalStatus: resolvedApprovalStatus,
-          requestedRole: data.requestedRole,
-          rejectedReason: data.rejectedReason || '',
-          approvedBy: data.approvedBy || '',
-          approvedAt: data.approvedAt || '',
-          email: data.email || firebaseUser.email || '',
-          avatar: cleanAvatar,
-          department: data.department || prev?.department || 'Computer Science & Engineering',
-          campus: data.campus || prev?.campus || 'Main Tech Campus',
-          idNumber: data.idNumber || data.employeeId || data.facultyId || prev?.idNumber || '',
-          designation: data.designation || prev?.designation || '',
-          phone: data.phone || prev?.phone || '',
-          program: data.program || prev?.program || '',
-          semester: data.semester ?? prev?.semester,
-          address: data.address || prev?.address || '',
-          city: data.city || prev?.city || '',
-          mustChangePassword: Boolean(data.mustChangePassword),
-          registrationSource: data.registrationSource,
-          admissionId: data.admissionId,
-          passwordChangedAt: data.passwordChangedAt,
-        }));
-
-        // Self-healing safety net: if this account is pending approval, ensure Admin has a live notification doc
-        if (
-          !isDesignatedAdmin &&
-          resolvedApprovalStatus === 'pending' &&
-          syncedPendingNotifUidRef.current !== firebaseUser.uid
-        ) {
-          syncedPendingNotifUidRef.current = firebaseUser.uid;
-          const reqRole: RequestableUserRole =
-            data.requestedRole === 'Director' || userRole === 'Director'
-              ? 'Director'
-              : data.requestedRole === 'Faculty' || userRole === 'Faculty'
-              ? 'Faculty'
-              : 'Student';
-          const reqName = data.name || firebaseUser.displayName || reqRole;
-          const reqEmail = data.email || firebaseUser.email || '';
-          const reqDept = data.department || 'Computer Science & Engineering';
-          const reqId = data.idNumber || data.employeeId || data.facultyId || '';
-          const reqCreated = data.signupRequestAt || data.createdAt || new Date().toISOString();
-
-          setDoc(
-            doc(db, 'notifications', `role-req-${firebaseUser.uid}`),
-            {
-              id: `role-req-${firebaseUser.uid}`,
-              recipientRole: 'Admin',
-              title: `New ${reqRole} Account Request`,
-              desc: `${reqName} (${reqEmail}) requested ${reqRole} access in ${reqDept}.`,
-              time: 'Just now',
-              timestamp: Date.now(),
-              read: false,
-              type: 'role_request',
-              createdByUid: firebaseUser.uid,
-              metadata: {
-                requestUid: firebaseUser.uid,
-                requestedRole: reqRole,
-                applicantName: reqName,
-                applicantEmail: reqEmail,
-                department: reqDept,
-                designation:
-                  data.designation ||
-                  (reqRole === 'Director' ? 'Director' : reqRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
-                employeeId: reqId,
-                requestStatus: 'pending',
-                authProvider: data.authProvider === 'google' ? 'google' : 'password',
-                createdAt: reqCreated,
-              },
-            },
-            { merge: true }
-          ).catch(() => {});
-        }
+        latestUserDoc = snap.data();
+        applyMergedProfile();
       },
       (err) => {
         console.warn('User profile live sync notice:', err?.message || err);
       }
     );
 
-    return () => unsubUserDoc();
+    const unsubDecisionDoc = isDesignatedAdmin
+      ? () => {}
+      : onSnapshot(
+          decisionDocRef,
+          (snap) => {
+            decisionDocChecked = true;
+            decisionDocExists = snap.exists();
+            latestDecisionMeta = snap.exists()
+              ? ((snap.data()?.metadata || null) as RoleDecisionMetadata | null)
+              : null;
+            applyMergedProfile();
+          },
+          () => {
+            decisionDocChecked = true;
+          }
+        );
+
+    return () => {
+      unsubUserDoc();
+      unsubDecisionDoc();
+    };
   }, [firebaseUser]);
 
   // Listen to User Files in Firestore
@@ -1129,7 +1272,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (role !== 'Admin') return [];
     const byUid = new Map<string, RoleApprovalRequest>();
 
-    // 1. Lowest priority: role_request notifications fallback (guarantees visibility even if /users or /role_requests list is restricted)
+    // 1. Role request notification decision docs (persisted across all rulesets & stores Admin review decisions)
     notifications.forEach((n) => {
       const meta = n.metadata;
       const isRoleNotif = n.type === 'role_request' || n.id.startsWith('role-req-');
@@ -1145,47 +1288,41 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         meta.requestStatus === 'approved' || meta.requestStatus === 'rejected'
           ? meta.requestStatus
           : 'pending';
-      byUid.set(uid, {
-        id: uid,
+      byUid.set(
         uid,
-        name: meta.applicantName || n.title || 'New Applicant',
-        email: meta.applicantEmail || '',
-        requestedRole: reqRole,
-        department: meta.department || 'Campus',
-        designation:
-          meta.designation ||
-          (reqRole === 'Director' ? 'Director' : reqRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
-        employeeId: meta.employeeId || '',
-        status,
-        authProvider: meta.authProvider,
-        createdAt: meta.createdAt || new Date(n.timestamp || Date.now()).toISOString(),
-      });
+        mergeRoleApprovalRequest(byUid.get(uid), {
+          id: uid,
+          uid,
+          name: meta.applicantName || n.title || 'New Applicant',
+          email: meta.applicantEmail || '',
+          requestedRole: reqRole,
+          department: meta.department || 'Campus',
+          designation:
+            meta.designation ||
+            (reqRole === 'Director' ? 'Director' : reqRole === 'Faculty' ? 'Assistant Professor' : 'Student'),
+          employeeId: meta.employeeId || '',
+          status,
+          reviewedBy: meta.reviewedBy,
+          reviewedAt: meta.reviewedAt,
+          rejectedReason: meta.rejectedReason,
+          authProvider: meta.authProvider,
+          createdAt: meta.createdAt || new Date(n.timestamp || Date.now()).toISOString(),
+        })
+      );
     });
 
-    // 2. Medium priority: dedicated /role_requests collection
+    // 2. Dedicated /role_requests collection
     collectionRoleRequests.forEach((req) => {
       const key = req.uid || req.id;
       if (!key) return;
-      const prev = byUid.get(key);
-      byUid.set(key, {
-        ...(prev || {}),
-        ...req,
-        id: key,
-        uid: key,
-      });
+      byUid.set(key, mergeRoleApprovalRequest(byUid.get(key), { ...req, id: key, uid: key }));
     });
 
-    // 3. Authoritative live source: /users collection (immediately discovers pending/rejected/approved accounts, including accounts created earlier)
+    // 3. /users collection (preserves Admin-reviewed decisions if /users doc hasn't been self-synced by requester yet)
     userDerivedRoleRequests.forEach((req) => {
       const key = req.uid || req.id;
       if (!key) return;
-      const prev = byUid.get(key);
-      byUid.set(key, {
-        ...(prev || {}),
-        ...req,
-        id: key,
-        uid: key,
-      });
+      byUid.set(key, mergeRoleApprovalRequest(byUid.get(key), { ...req, id: key, uid: key }));
     });
 
     // 4. Optimistic Admin updates while Firestore write settles
@@ -2436,10 +2573,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const reqItem = roleRequests.find((r) => r.id === requestId || r.uid === requestId);
     if (!reqItem) return;
 
-    await ensureFreshFirebaseToken(false);
+    await ensureFreshFirebaseToken(true);
 
     const now = new Date().toISOString();
-    const reviewerEmail = currentUser.email || firebaseUser.email || ADMIN_EMAIL;
+    const reviewerEmail = (firebaseUser.email || currentUser.email || ADMIN_EMAIL).trim().toLowerCase();
     const year = new Date().getFullYear();
     const fallbackId =
       reqItem.employeeId ||
@@ -2449,9 +2586,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? `FAC-${year}-${Math.floor(1000 + Math.random() * 9000)}`
         : `STU-${year}-${Math.floor(1000 + Math.random() * 9000)}`);
 
+    const resolvedDesignation =
+      reqItem.requestedRole === 'Director'
+        ? 'Director'
+        : reqItem.requestedRole === 'Faculty'
+        ? reqItem.designation || 'Assistant Professor'
+        : 'Student';
+
     const updatedReq: RoleApprovalRequest = stripUndefinedDeep({
       ...reqItem,
       employeeId: fallbackId,
+      designation: resolvedDesignation,
       status: 'approved',
       reviewedBy: reviewerEmail,
       reviewedAt: now,
@@ -2461,40 +2606,45 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setOptimisticRoleRequests((prev) => ({ ...prev, [reqItem.uid]: updatedReq }));
 
-    // 1. Authoritative update on /users/{uid} FIRST — immediately unlocks the applicant's waiting screen
-    await persistDoc(
-      'users',
-      reqItem.uid,
-      {
-        uid: reqItem.uid,
-        name: reqItem.name,
-        email: reqItem.email,
-        department: reqItem.department || 'Computer Science & Engineering',
-        role: reqItem.requestedRole,
-        requestedRole: reqItem.requestedRole,
-        approvalStatus: 'approved',
-        approvedBy: reviewerEmail,
-        approvedAt: now,
-        rejectedReason: '',
-        idNumber: fallbackId,
-        ...(reqItem.requestedRole === 'Faculty' || reqItem.requestedRole === 'Director'
-          ? {
-              employeeId: fallbackId,
-              facultyId: fallbackId,
-              designation:
-                reqItem.requestedRole === 'Director'
-                  ? 'Director'
-                  : reqItem.designation || 'Assistant Professor',
-            }
-          : {
-              designation: 'Student',
-            }),
-        updatedAt: now,
-      },
-      true
-    );
+    let anyAuthoritativeWriteSucceeded = false;
+    let lastWriteError: unknown = null;
 
-    // 2. Sync into directory collection (faculty for Director/Faculty, students for Student)
+    // 1. Best-effort direct update on /users/{uid} (succeeds when Admin write rules are deployed;
+    //    falls back gracefully without crashing when /users/{uid} is owner-scoped on live rules)
+    try {
+      await setDoc(
+        doc(db, 'users', reqItem.uid),
+        stripUndefinedDeep({
+          uid: reqItem.uid,
+          name: reqItem.name,
+          email: reqItem.email,
+          department: reqItem.department || 'Computer Science & Engineering',
+          role: reqItem.requestedRole,
+          requestedRole: reqItem.requestedRole,
+          approvalStatus: 'approved',
+          approvedBy: reviewerEmail,
+          approvedAt: now,
+          rejectedReason: '',
+          idNumber: fallbackId,
+          ...(reqItem.requestedRole === 'Faculty' || reqItem.requestedRole === 'Director'
+            ? {
+                employeeId: fallbackId,
+                facultyId: fallbackId,
+                designation: resolvedDesignation,
+              }
+            : {
+                designation: 'Student',
+              }),
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+      anyAuthoritativeWriteSucceeded = true;
+    } catch (userDocErr) {
+      lastWriteError = userDocErr;
+    }
+
+    // 2. Save approved account into the directory database collection (students or faculty)
     if (reqItem.requestedRole === 'Faculty' || reqItem.requestedRole === 'Director') {
       const facRecord: FacultyMember = {
         id: reqItem.uid,
@@ -2520,8 +2670,24 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         officeRoom: reqItem.requestedRole === 'Director' ? 'Directorate Wing' : 'Faculty Wing',
         joinedYear: year,
       };
-      setFaculty((prev) => [facRecord, ...prev.filter((f) => f.id !== facRecord.id)]);
-      await persistDoc('faculty', facRecord.id, facRecord as unknown as Record<string, unknown>, true);
+      try {
+        await setDoc(
+          doc(db, 'faculty', facRecord.id),
+          stripUndefinedDeep({
+            ...facRecord,
+            role: reqItem.requestedRole,
+            approvalStatus: 'approved',
+            approvedBy: reviewerEmail,
+            approvedAt: now,
+            updatedAt: now,
+          }),
+          { merge: true }
+        );
+        setFaculty((prev) => [facRecord, ...prev.filter((f) => f.id !== facRecord.id)]);
+        anyAuthoritativeWriteSucceeded = true;
+      } catch (facErr) {
+        lastWriteError = facErr;
+      }
     } else if (reqItem.requestedRole === 'Student') {
       const stuRecord: Student = {
         id: reqItem.uid,
@@ -2543,32 +2709,61 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         creditsEarned: 0,
         registrationSource: 'Manual',
       };
-      setStudents((prev) => [stuRecord, ...prev.filter((s) => s.id !== stuRecord.id)]);
-      await persistDoc('students', stuRecord.id, stuRecord as unknown as Record<string, unknown>, true);
+      try {
+        await setDoc(
+          doc(db, 'students', stuRecord.id),
+          stripUndefinedDeep({
+            ...stuRecord,
+            role: 'Student',
+            approvalStatus: 'approved',
+            approvedBy: reviewerEmail,
+            approvedAt: now,
+            updatedAt: now,
+          }),
+          { merge: true }
+        );
+        setStudents((prev) => [stuRecord, ...prev.filter((s) => s.id !== stuRecord.id)]);
+        anyAuthoritativeWriteSucceeded = true;
+      } catch (stuErr) {
+        lastWriteError = stuErr;
+      }
     }
 
-    // 3. Update the Admin role-request notification status (independent, non-blocking)
+    // 3. Persist the authoritative Admin approval decision record in /notifications/role-req-{uid}
+    //    (immediately read by the requester's live listener to unlock their portal & self-sync /users/{uid})
     try {
       await setDoc(
         doc(db, 'notifications', `role-req-${reqItem.uid}`),
-        {
+        stripUndefinedDeep({
+          id: `role-req-${reqItem.uid}`,
+          recipientRole: 'Admin',
+          title: `${reqItem.requestedRole} Account Approved`,
+          desc: `${reqItem.name} (${reqItem.email}) approved as ${reqItem.requestedRole}.`,
+          time: 'Just now',
+          timestamp: Date.now(),
           read: true,
+          type: 'role_request',
           metadata: {
             requestUid: reqItem.uid,
             requestedRole: reqItem.requestedRole,
             applicantName: reqItem.name,
             applicantEmail: reqItem.email,
-            department: reqItem.department,
-            designation: reqItem.designation,
+            department: reqItem.department || 'Computer Science & Engineering',
+            designation: resolvedDesignation,
             employeeId: fallbackId,
             requestStatus: 'approved',
-            createdAt: reqItem.createdAt,
+            reviewedBy: reviewerEmail,
+            reviewedAt: now,
+            rejectedReason: '',
+            authProvider: reqItem.authProvider || 'password',
+            createdAt: reqItem.createdAt || now,
           },
-        },
+        }),
         { merge: true }
       );
-    } catch {
-      // Non-blocking
+      anyAuthoritativeWriteSucceeded = true;
+    } catch (notifErr) {
+      lastWriteError = notifErr;
     }
 
     // 4. Mirror into /role_requests (independent, non-blocking if project rules differ)
@@ -2578,9 +2773,23 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedReq as unknown as Record<string, unknown>,
         { merge: true }
       );
+      anyAuthoritativeWriteSucceeded = true;
     } catch {
       // Non-blocking
     }
+
+    if (!anyAuthoritativeWriteSucceeded) {
+      setOptimisticRoleRequests((prev) => {
+        const next = { ...prev };
+        delete next[reqItem.uid];
+        return next;
+      });
+      throw lastWriteError instanceof Error
+        ? lastWriteError
+        : new Error('Unable to save approval to the database. Please try again.');
+    }
+
+    setLastSyncTime(new Date().toLocaleTimeString());
 
     addNotification({
       recipientRole: reqItem.requestedRole,
@@ -2598,10 +2807,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const reqItem = roleRequests.find((r) => r.id === requestId || r.uid === requestId);
     if (!reqItem) return;
 
-    await ensureFreshFirebaseToken(false);
+    await ensureFreshFirebaseToken(true);
 
     const now = new Date().toISOString();
-    const reviewerEmail = currentUser.email || firebaseUser.email || ADMIN_EMAIL;
+    const reviewerEmail = (firebaseUser.email || currentUser.email || ADMIN_EMAIL).trim().toLowerCase();
     const cleanReason =
       reason.trim().slice(0, 500) ||
       `Your ${reqItem.requestedRole} account request was not approved by the Administrator.`;
@@ -2617,45 +2826,64 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setOptimisticRoleRequests((prev) => ({ ...prev, [reqItem.uid]: updatedReq }));
 
-    // 1. Authoritative update on /users/{uid} FIRST
-    await persistDoc(
-      'users',
-      reqItem.uid,
-      {
-        uid: reqItem.uid,
-        name: reqItem.name,
-        email: reqItem.email,
-        approvalStatus: 'rejected',
-        rejectedReason: cleanReason,
-        approvedBy: reviewerEmail,
-        approvedAt: now,
-        updatedAt: now,
-      },
-      true
-    );
+    let anyAuthoritativeWriteSucceeded = false;
+    let lastWriteError: unknown = null;
 
-    // 2. Update Admin role-request notification status (independent, non-blocking)
+    // 1. Best-effort direct update on /users/{uid}
+    try {
+      await setDoc(
+        doc(db, 'users', reqItem.uid),
+        stripUndefinedDeep({
+          uid: reqItem.uid,
+          name: reqItem.name,
+          email: reqItem.email,
+          approvalStatus: 'rejected',
+          rejectedReason: cleanReason,
+          approvedBy: reviewerEmail,
+          approvedAt: now,
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+      anyAuthoritativeWriteSucceeded = true;
+    } catch (userDocErr) {
+      lastWriteError = userDocErr;
+    }
+
+    // 2. Persist Admin rejection decision record in /notifications/role-req-{uid}
     try {
       await setDoc(
         doc(db, 'notifications', `role-req-${reqItem.uid}`),
-        {
+        stripUndefinedDeep({
+          id: `role-req-${reqItem.uid}`,
+          recipientRole: 'Admin',
+          title: `${reqItem.requestedRole} Account Declined`,
+          desc: `${reqItem.name} (${reqItem.email}) request was declined.`,
+          time: 'Just now',
+          timestamp: Date.now(),
           read: true,
+          type: 'role_request',
           metadata: {
             requestUid: reqItem.uid,
             requestedRole: reqItem.requestedRole,
             applicantName: reqItem.name,
             applicantEmail: reqItem.email,
-            department: reqItem.department,
-            designation: reqItem.designation,
-            employeeId: reqItem.employeeId,
+            department: reqItem.department || 'Computer Science & Engineering',
+            designation: reqItem.designation || '',
+            employeeId: reqItem.employeeId || '',
             requestStatus: 'rejected',
-            createdAt: reqItem.createdAt,
+            reviewedBy: reviewerEmail,
+            reviewedAt: now,
+            rejectedReason: cleanReason,
+            authProvider: reqItem.authProvider || 'password',
+            createdAt: reqItem.createdAt || now,
           },
-        },
+        }),
         { merge: true }
       );
-    } catch {
-      // Non-blocking
+      anyAuthoritativeWriteSucceeded = true;
+    } catch (notifErr) {
+      lastWriteError = notifErr;
     }
 
     // 3. Mirror into /role_requests (independent, non-blocking)
@@ -2665,9 +2893,23 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedReq as unknown as Record<string, unknown>,
         { merge: true }
       );
+      anyAuthoritativeWriteSucceeded = true;
     } catch {
       // Non-blocking
     }
+
+    if (!anyAuthoritativeWriteSucceeded) {
+      setOptimisticRoleRequests((prev) => {
+        const next = { ...prev };
+        delete next[reqItem.uid];
+        return next;
+      });
+      throw lastWriteError instanceof Error
+        ? lastWriteError
+        : new Error('Unable to save rejection to the database. Please try again.');
+    }
+
+    setLastSyncTime(new Date().toLocaleTimeString());
   };
 
   const resubmitRoleRequest = async () => {
@@ -2708,7 +2950,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       true
     );
 
-    // 2. Write Admin notification with structured metadata
+    // 2. Write Admin notification with structured metadata (clears prior rejection metadata)
     try {
       await setDoc(
         doc(db, 'notifications', `role-req-${firebaseUser.uid}`),
@@ -2731,6 +2973,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             designation: resolvedDesignation,
             employeeId: staffId,
             requestStatus: 'pending',
+            reviewedBy: '',
+            reviewedAt: '',
+            rejectedReason: '',
             createdAt: now,
           },
         },
