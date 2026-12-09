@@ -79,9 +79,12 @@ export const navItems: NavItem[] = [
   { id: 'settings', label: 'System Settings', icon: Settings, category: 'management', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
 ];
 
-export const StarlineBurstIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
-    <path d="M12 0L14.2 8.3L22.5 6.1L16.4 12L22.5 17.9L14.2 15.7L12 24L9.8 15.7L1.5 17.9L7.6 12L1.5 6.1L9.8 8.3Z" />
+export const OmniCampusLogoIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M12 3L1.5 8.5L12 14L22.5 8.5L12 3Z" />
+    <path d="M5.5 12.2V16.5C5.5 18.8 8.4 20.5 12 20.5C15.6 20.5 18.5 18.8 18.5 16.5V12.2L12 15.6L5.5 12.2Z" />
+    <path d="M21.2 9.2V15.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+    <circle cx="21.2" cy="17.1" r="1.35" />
   </svg>
 );
 
@@ -175,12 +178,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       )}>
         <div className="flex items-center gap-2.5 overflow-visible min-w-0">
           <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold transition-transform duration-200 hover:scale-105">
-            <StarlineBurstIcon className="w-5 h-5 text-black dark:text-white" />
+            <OmniCampusLogoIcon className="w-5 h-5 text-black dark:text-white" />
           </div>
           {!isCollapsed && (
             <div className="flex flex-col min-w-0 overflow-hidden whitespace-nowrap">
               <span className="font-extrabold text-black dark:text-white text-base tracking-tight truncate">
-                Starline
+                OmniCampus
               </span>
               <span className="text-[10px] font-semibold text-black/75 dark:text-slate-200 uppercase tracking-wider">
                 {role} Campus
@@ -496,11 +499,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <div className="h-12 flex items-center justify-between px-3 border-b border-gray-300/90 dark:border-white/15 shrink-0 relative z-10">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold">
-                  <StarlineBurstIcon className="w-4 h-4 text-black dark:text-white" />
+                  <OmniCampusLogoIcon className="w-4 h-4 text-black dark:text-white" />
                 </div>
                 <div className="flex flex-col min-w-0">
                   <span className="font-extrabold text-black dark:text-white text-sm tracking-tight truncate leading-none">
-                    Starline
+                    OmniCampus
                   </span>
                   <span className="text-[9px] font-semibold text-black/75 dark:text-slate-200 uppercase tracking-wider truncate mt-0.5">
                     {role} Campus
