@@ -30,13 +30,23 @@ export const GOOGLE_FORMS_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
 ];
 
-const formsAuthProvider = new GoogleAuthProvider();
-GOOGLE_FORMS_SCOPES.forEach((scope) => {
-  formsAuthProvider.addScope(scope);
-});
-formsAuthProvider.setCustomParameters({
-  prompt: 'consent',
-});
+function buildWorkspaceAuthProvider(loginHintEmail?: string): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  GOOGLE_FORMS_SCOPES.forEach((scope) => {
+    provider.addScope(scope);
+  });
+  const cleanHint = (loginHintEmail || '').trim().toLowerCase();
+  if (cleanHint) {
+    provider.setCustomParameters({
+      login_hint: cleanHint,
+    });
+  } else {
+    provider.setCustomParameters({
+      prompt: 'select_account',
+    });
+  }
+  return provider;
+}
 
 // In-memory only OAuth access token cache with expiry tracking (never stored in localStorage/sessionStorage)
 const ACCESS_TOKEN_TTL_MS = 50 * 60 * 1000; // Refresh proactively before Google's 60-min OAuth token expiry
@@ -78,7 +88,7 @@ export const initGoogleFormsAuth = (
   };
 };
 
-export const signInGoogleForms = async (): Promise<{
+export const signInGoogleForms = async (loginHintEmail?: string): Promise<{
   user: User;
   accessToken: string;
 }> => {
@@ -88,6 +98,7 @@ export const signInGoogleForms = async (): Promise<{
 
   // Pick candidates synchronously inside the click handler so the first popup preserves user gesture
   const candidates = getOrderedWorkspaceAuthCandidates();
+  const provider = buildWorkspaceAuthProvider(loginHintEmail);
 
   inFlightSignInPromise = (async () => {
     try {
@@ -98,7 +109,7 @@ export const signInGoogleForms = async (): Promise<{
         try {
           const result = await signInWithPopup(
             candidate.authInstance,
-            formsAuthProvider,
+            provider,
             browserPopupRedirectResolver
           );
           const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -139,6 +150,16 @@ export const signInGoogleForms = async (): Promise<{
   })();
 
   return inFlightSignInPromise;
+};
+
+export const setGoogleFormsAccessToken = (token: string | null) => {
+  if (!token) {
+    cachedAccessToken = null;
+    cachedAccessTokenExpiresAt = 0;
+    return;
+  }
+  cachedAccessToken = token;
+  cachedAccessTokenExpiresAt = Date.now() + ACCESS_TOKEN_TTL_MS;
 };
 
 export const getGoogleFormsAccessToken = (): string | null => {
@@ -557,25 +578,210 @@ function getAnswerText(answers: Record<string, any> | undefined, questionId?: st
     .join(', ');
 }
 
+function extractPublicResponderKey(uri?: string): string {
+  const match = String(uri || '').match(/\/forms\/d\/e\/([a-zA-Z0-9_-]{10,})/);
+  return match && match[1] ? match[1] : '';
+}
+
+function isLikelyPublicResponderId(formId: string): boolean {
+  return /^1FAIpQL/i.test(formId.trim());
+}
+
+/**
+ * Resolves a real Google Forms API edit ID when a config stores a public responder ID
+ * (e.g. /forms/d/e/1FAIpQL...) or discovers the admin's latest registration Google Form from Drive.
+ */
+async function resolveEditFormFromDrive(
+  accessToken: string,
+  targetConfig?: AdmissionFormConfig | null
+): Promise<{
+  formId: string;
+  title: string;
+  responderUri: string;
+  editUri: string;
+  fieldQuestionIds: AdmissionFormFieldQuestionIds;
+} | null> {
+  const query = encodeURIComponent(
+    "mimeType='application/vnd.google-apps.form' and trashed=false"
+  );
+  const driveRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime%20desc&pageSize=20&fields=files(id,name)`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!driveRes.ok) return null;
+
+  const driveData = await driveRes.json();
+  const files: Array<{ id?: string; name?: string }> = Array.isArray(driveData?.files)
+    ? driveData.files
+    : [];
+  if (files.length === 0) return null;
+
+  const targetResponderKey =
+    extractPublicResponderKey(targetConfig?.responderUri) ||
+    (targetConfig?.formId && isLikelyPublicResponderId(targetConfig.formId)
+      ? targetConfig.formId.trim()
+      : '');
+  const targetTitle = String(targetConfig?.title || '').toLowerCase().trim();
+
+  let bestTitleFallback: {
+    formId: string;
+    title: string;
+    responderUri: string;
+    editUri: string;
+    fieldQuestionIds: AdmissionFormFieldQuestionIds;
+  } | null = null;
+
+  for (const file of files.slice(0, 12)) {
+    if (!file.id) continue;
+    const metaRes = await fetch(`${FORMS_API_BASE}/${encodeURIComponent(file.id)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!metaRes.ok) continue;
+    const formMeta = await metaRes.json();
+    const metaResponder = String(
+      formMeta.responderUri || `https://docs.google.com/forms/d/${file.id}/viewform`
+    );
+    const metaTitle = String(
+      formMeta?.info?.title || file.name || 'Student Admission Registration Form'
+    );
+    const candidate = {
+      formId: file.id,
+      title: metaTitle,
+      responderUri: metaResponder,
+      editUri: `https://docs.google.com/forms/d/${file.id}/edit`,
+      fieldQuestionIds: detectFieldQuestionIds(formMeta.items || []),
+    };
+
+    if (targetResponderKey && extractPublicResponderKey(metaResponder) === targetResponderKey) {
+      return candidate;
+    }
+
+    const lowerName = `${metaTitle} ${file.name || ''}`.toLowerCase();
+    if (
+      !bestTitleFallback &&
+      ((targetTitle && lowerName.includes(targetTitle)) ||
+        lowerName.includes('admission') ||
+        lowerName.includes('registration'))
+    ) {
+      bestTitleFallback = candidate;
+    }
+  }
+
+  return bestTitleFallback;
+}
+
+export async function findLatestRegistrationFormInDrive(
+  accessToken: string,
+  adminEmail?: string
+): Promise<AdmissionFormConfig | null> {
+  const resolved = await resolveEditFormFromDrive(accessToken, null);
+  if (!resolved) return null;
+  const now = new Date().toISOString();
+  return {
+    id: 'student_registration_form',
+    formId: resolved.formId,
+    title: resolved.title,
+    responderUri: resolved.responderUri,
+    editUri: resolved.editUri,
+    createdAt: now,
+    updatedAt: now,
+    createdByEmail: adminEmail || undefined,
+    totalSyncedResponses: 0,
+    fieldQuestionIds: resolved.fieldQuestionIds,
+  };
+}
+
+function extractFallbackFieldsFromAnswers(
+  answers: Record<string, any> | undefined,
+  mappedIds: Set<string>,
+  current: {
+    candidateName: string;
+    email: string;
+    phone: string;
+    address: string;
+    city: string;
+    coursePreferred: string;
+  }
+) {
+  if (!answers) return current;
+  const result = { ...current };
+  const unmappedValues: string[] = [];
+
+  for (const [qId, entry] of Object.entries(answers)) {
+    if (mappedIds.has(qId)) continue;
+    const values: Array<{ value?: string }> | undefined = entry?.textAnswers?.answers;
+    if (!Array.isArray(values) || values.length === 0) continue;
+    const text = values
+      .map((v) => String(v?.value || '').trim())
+      .filter(Boolean)
+      .join(', ');
+    if (text) unmappedValues.push(text);
+  }
+
+  for (const val of unmappedValues) {
+    if (!result.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+      result.email = val;
+    } else if (!result.phone && /^[+]?[\d\s()-]{7,18}$/.test(val)) {
+      result.phone = val;
+    } else if (!result.candidateName && val.length <= 80 && !/\d{5,}/.test(val)) {
+      result.candidateName = val;
+    } else if (
+      !result.coursePreferred &&
+      /(b\.?tech|m\.?tech|b\.?sc|m\.?sc|mba|bca|mca|engineering|science|computer|ai|data|robotics|mechanical|biomedical|electronics)/i.test(
+        val
+      )
+    ) {
+      result.coursePreferred = val;
+    } else if (!result.city && val.length <= 45) {
+      result.city = val;
+    } else if (!result.address) {
+      result.address = val;
+    }
+  }
+
+  return result;
+}
+
 export async function fetchGoogleFormResponses(
   accessToken: string,
   formConfig: AdmissionFormConfig
 ): Promise<{
   submissions: ParsedFormSubmission[];
   updatedFieldQuestionIds: AdmissionFormFieldQuestionIds;
+  resolvedFormId?: string;
+  resolvedResponderUri?: string;
+  resolvedEditUri?: string;
 }> {
-  const safeFormId = encodeURIComponent(formConfig.formId.trim());
-  let fieldQuestionIds = formConfig.fieldQuestionIds || {};
+  let effectiveFormId = formConfig.formId.trim();
+  let resolvedResponderUri: string | undefined;
+  let resolvedEditUri: string | undefined;
+  let fieldQuestionIds = { ...(formConfig.fieldQuestionIds || {}) };
 
-  // Refresh question ID mapping if any key is missing
-  if (
+  // If stored ID is a public responder link ID (/d/e/1FAIpQL...), resolve its real Forms API edit ID via Drive
+  if (isLikelyPublicResponderId(effectiveFormId)) {
+    const resolved = await resolveEditFormFromDrive(accessToken, formConfig);
+    if (resolved) {
+      effectiveFormId = resolved.formId;
+      resolvedResponderUri = resolved.responderUri;
+      resolvedEditUri = resolved.editUri;
+      fieldQuestionIds = { ...fieldQuestionIds, ...resolved.fieldQuestionIds };
+    }
+  }
+
+  let safeFormId = encodeURIComponent(effectiveFormId);
+
+  // Always inspect form metadata if any question mapping is missing (or verify form ID validity)
+  const needsMetaRefresh =
     !fieldQuestionIds.name ||
     !fieldQuestionIds.email ||
     !fieldQuestionIds.phone ||
     !fieldQuestionIds.address ||
     !fieldQuestionIds.city ||
-    !fieldQuestionIds.coursePreferred
-  ) {
+    !fieldQuestionIds.coursePreferred;
+
+  if (needsMetaRefresh) {
     const metaRes = await fetch(`${FORMS_API_BASE}/${safeFormId}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -585,14 +791,40 @@ export async function fetchGoogleFormResponses(
         ...fieldQuestionIds,
         ...detectFieldQuestionIds(formMeta.items || []),
       };
+    } else if (metaRes.status === 404) {
+      const resolved = await resolveEditFormFromDrive(accessToken, formConfig);
+      if (resolved) {
+        effectiveFormId = resolved.formId;
+        resolvedResponderUri = resolved.responderUri;
+        resolvedEditUri = resolved.editUri;
+        fieldQuestionIds = { ...fieldQuestionIds, ...resolved.fieldQuestionIds };
+        safeFormId = encodeURIComponent(effectiveFormId);
+      }
     }
   }
 
-  const res = await fetch(`${FORMS_API_BASE}/${safeFormId}/responses`, {
+  let res = await fetch(`${FORMS_API_BASE}/${safeFormId}/responses`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
   });
+
+  // One automatic retry if stored formId returned 404 and Drive has the matching edit Form ID
+  if (res.status === 404) {
+    const resolved = await resolveEditFormFromDrive(accessToken, formConfig);
+    if (resolved && resolved.formId !== effectiveFormId) {
+      effectiveFormId = resolved.formId;
+      resolvedResponderUri = resolved.responderUri;
+      resolvedEditUri = resolved.editUri;
+      fieldQuestionIds = { ...fieldQuestionIds, ...resolved.fieldQuestionIds };
+      safeFormId = encodeURIComponent(effectiveFormId);
+      res = await fetch(`${FORMS_API_BASE}/${safeFormId}/responses`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+    }
+  }
 
   if (!res.ok) {
     throw new Error(
@@ -602,31 +834,38 @@ export async function fetchGoogleFormResponses(
 
   const data = await res.json();
   const responses: any[] = Array.isArray(data.responses) ? data.responses : [];
+  const mappedIds = new Set(
+    Object.values(fieldQuestionIds).filter((v): v is string => Boolean(v))
+  );
 
   const submissions: ParsedFormSubmission[] = responses
     .map((resp) => {
       const answers = resp.answers || {};
       const responseId = String(resp.responseId || '').trim();
-      const candidateName = getAnswerText(answers, fieldQuestionIds.name);
-      const email =
-        getAnswerText(answers, fieldQuestionIds.email) ||
-        String(resp.respondentEmail || '').trim();
-      const phone = getAnswerText(answers, fieldQuestionIds.phone);
-      const address = getAnswerText(answers, fieldQuestionIds.address);
-      const city = getAnswerText(answers, fieldQuestionIds.city);
-      const coursePreferred = getAnswerText(answers, fieldQuestionIds.coursePreferred);
+      const baseFields = {
+        candidateName: getAnswerText(answers, fieldQuestionIds.name),
+        email:
+          getAnswerText(answers, fieldQuestionIds.email) ||
+          String(resp.respondentEmail || '').trim(),
+        phone: getAnswerText(answers, fieldQuestionIds.phone),
+        address: getAnswerText(answers, fieldQuestionIds.address),
+        city: getAnswerText(answers, fieldQuestionIds.city),
+        coursePreferred: getAnswerText(answers, fieldQuestionIds.coursePreferred),
+      };
+
+      const filled = extractFallbackFieldsFromAnswers(answers, mappedIds, baseFields);
       const submittedAt = String(
         resp.lastSubmittedTime || resp.createTime || new Date().toISOString()
       );
 
       return {
         responseId,
-        candidateName: candidateName || 'Unnamed Applicant',
-        email: email || '',
-        phone: phone || 'Not provided',
-        address: address || 'Not provided',
-        city: city || 'Not provided',
-        coursePreferred: coursePreferred || 'General Admission',
+        candidateName: filled.candidateName || 'Unnamed Applicant',
+        email: filled.email || '',
+        phone: filled.phone || 'Not provided',
+        address: filled.address || 'Not provided',
+        city: filled.city || 'Not provided',
+        coursePreferred: filled.coursePreferred || 'General Admission',
         submittedAt,
       };
     })
@@ -640,6 +879,9 @@ export async function fetchGoogleFormResponses(
   return {
     submissions,
     updatedFieldQuestionIds: fieldQuestionIds,
+    resolvedFormId: effectiveFormId !== formConfig.formId ? effectiveFormId : undefined,
+    resolvedResponderUri,
+    resolvedEditUri,
   };
 }
 
@@ -675,111 +917,27 @@ export interface StudentRegistrationEmailPayload {
   city?: string;
   tempPassword?: string;
   accountAlreadyExisted?: boolean;
+  resetEmailAlsoDispatched?: boolean;
   portalUrl: string;
+  resetPasswordUrl?: string;
 }
 
-/**
- * Sends a formal "Registration Successful" email with unique one-time login credentials
- * directly to the student's registered email address via the Gmail API.
- */
-export async function sendStudentRegistrationEmail(
-  accessToken: string,
-  payload: StudentRegistrationEmailPayload
-): Promise<{ messageId: string }> {
-  const cleanTo = sanitizeHeaderValue(payload.toEmail).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
-    throw new Error(`Invalid student email address: "${payload.toEmail}"`);
+function encodeBase64StandardUtf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
   }
+  return btoa(binary);
+}
 
-  const subject = sanitizeHeaderValue(
-    `Registration Successful — Welcome to OmniCampus (${payload.enrollmentNo})`
-  );
-
-  const safeName = escapeHtml(payload.studentName);
-  const safeEmail = escapeHtml(cleanTo);
-  const safeEnrollment = escapeHtml(payload.enrollmentNo);
-  const safeCourse = escapeHtml(payload.coursePreferred);
-  const safePhone = escapeHtml(payload.phone || 'Not provided');
-  const safeCity = escapeHtml(payload.city || 'Not provided');
-  const safeAddress = escapeHtml(payload.address || 'Not provided');
-  const safePortalUrl = escapeHtml(payload.portalUrl);
-
-  const credentialsBlock = payload.accountAlreadyExisted
-    ? `
-      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #4f46e5;border-radius:8px;padding:16px;margin:20px 0;">
-        <p style="margin:0 0 8px 0;font-weight:700;color:#0f172a;font-size:14px;">Authorized Student Portal Login</p>
-        <p style="margin:4px 0;font-size:13px;color:#334155;"><strong>Authorized Email:</strong> ${safeEmail}</p>
-        <p style="margin:8px 0 0 0;font-size:12px;color:#475569;">An account already exists with this email address. Please sign in with your existing password (or use "Forgot Password" on the sign-in screen to set a new password). Your student profile has been linked to this email.</p>
-      </div>
-    `
-    : `
-      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #4f46e5;border-radius:8px;padding:16px;margin:20px 0;">
-        <p style="margin:0 0 10px 0;font-weight:700;color:#0f172a;font-size:14px;">Your Student Portal Login Credentials</p>
-        <p style="margin:4px 0;font-size:13px;color:#334155;"><strong>Authorized Email (Only this email can log in):</strong> ${safeEmail}</p>
-        <p style="margin:8px 0;font-size:13px;color:#334155;"><strong>Temporary Login Password:</strong>
-          <span style="display:inline-block;background:#eef2ff;color:#3730a3;font-family:monospace;font-size:15px;font-weight:700;padding:4px 10px;border-radius:6px;letter-spacing:0.5px;border:1px solid #c7d2fe;">${escapeHtml(payload.tempPassword || '')}</span>
-        </p>
-        <p style="margin:10px 0 0 0;font-size:12px;color:#475569;">
-          When you sign in for the first time using the email and temporary password above, your Student Profile will be automatically ready and you will be prompted to create your own new personal password.
-        </p>
-      </div>
-    `;
-
-  const htmlBody = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>${escapeHtml(subject)}</title></head>
-<body style="margin:0;padding:24px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
-  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #e2e8f0;overflow:hidden;">
-    <div style="background:#132c4e;padding:24px 28px;color:#ffffff;">
-      <p style="margin:0;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;font-weight:700;">OmniCampus University ERP • Admissions Office</p>
-      <h1 style="margin:6px 0 0 0;font-size:20px;font-weight:700;">Registration Successful!</h1>
-    </div>
-    <div style="padding:28px;font-size:14px;line-height:1.6;">
-      <p style="margin:0 0 14px 0;">Dear <strong>${safeName}</strong>,</p>
-      <p style="margin:0 0 16px 0;">
-        Your student admission registration has been received and saved by the Admissions Office. Your Student Profile has been created with the details submitted in your registration form.
-      </p>
-
-      ${credentialsBlock}
-
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 16px;margin:18px 0;font-size:12.5px;">
-        <p style="margin:0 0 8px 0;font-weight:700;color:#0f172a;">Registered Profile Summary</p>
-        <p style="margin:3px 0;"><strong>Enrollment No:</strong> ${safeEnrollment}</p>
-        <p style="margin:3px 0;"><strong>Name:</strong> ${safeName}</p>
-        <p style="margin:3px 0;"><strong>Registered Email:</strong> ${safeEmail}</p>
-        <p style="margin:3px 0;"><strong>Phone:</strong> ${safePhone}</p>
-        <p style="margin:3px 0;"><strong>Course Preferred:</strong> ${safeCourse}</p>
-        <p style="margin:3px 0;"><strong>City:</strong> ${safeCity}</p>
-        <p style="margin:3px 0;"><strong>Address:</strong> ${safeAddress}</p>
-      </div>
-
-      <div style="text-align:center;margin:24px 0;">
-        <a href="${safePortalUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:12px 24px;border-radius:8px;">
-          Sign In to Student Portal
-        </a>
-      </div>
-
-      <p style="margin:0;font-size:12px;color:#64748b;">
-        Portal URL: <a href="${safePortalUrl}" style="color:#4f46e5;">${safePortalUrl}</a><br/>
-        For security, please change your temporary password immediately upon signing in.
-      </p>
-    </div>
-    <div style="background:#f8fafc;padding:16px 28px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;text-align:center;">
-      OmniCampus University ERP • Admissions &amp; Student Onboarding
-    </div>
-  </div>
-</body>
-</html>`;
-
-  const encodeBase64StandardUtf8 = (input: string): string => {
-    const bytes = new TextEncoder().encode(input);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
-  };
-
+async function sendGmailHtmlMessage(
+  accessToken: string,
+  cleanTo: string,
+  subject: string,
+  htmlBody: string,
+  fallbackError: string
+): Promise<{ messageId: string }> {
   const rawMime = [
     `To: ${cleanTo}`,
     `Subject: =?UTF-8?B?${encodeBase64StandardUtf8(subject)}?=`,
@@ -801,14 +959,343 @@ export async function sendStudentRegistrationEmail(
   });
 
   if (!res.ok) {
-    throw new Error(
-      await parseGoogleApiError(
-        res,
-        'Failed to send registration confirmation email via Gmail.'
-      )
-    );
+    throw new Error(await parseGoogleApiError(res, fallbackError));
   }
 
   const data = await res.json();
   return { messageId: String(data.id || '') };
 }
+
+/**
+ * Sends a formal "Registration Approved" email with login credentials (or password
+ * generation link for existing accounts) and a forced Login Page URL via the Gmail API.
+ */
+export async function sendStudentRegistrationEmail(
+  accessToken: string,
+  payload: StudentRegistrationEmailPayload
+): Promise<{ messageId: string }> {
+  const cleanTo = sanitizeHeaderValue(payload.toEmail).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
+    throw new Error(`Invalid student email address: "${payload.toEmail}"`);
+  }
+
+  const subject = sanitizeHeaderValue(
+    `Admission Approved — Your OmniCampus Login Credentials (${payload.enrollmentNo})`
+  );
+
+  const safeName = escapeHtml(payload.studentName);
+  const safeEmail = escapeHtml(cleanTo);
+  const safeEnrollment = escapeHtml(payload.enrollmentNo);
+  const safeCourse = escapeHtml(payload.coursePreferred);
+  const safePhone = escapeHtml(payload.phone || 'Not provided');
+  const safeCity = escapeHtml(payload.city || 'Not provided');
+  const safeAddress = escapeHtml(payload.address || 'Not provided');
+  const safePortalUrl = escapeHtml(payload.portalUrl);
+  const resetUrl =
+    payload.resetPasswordUrl ||
+    `${payload.portalUrl}${payload.portalUrl.includes('?') ? '&' : '?'}action=resetPassword`;
+  const safeResetUrl = escapeHtml(resetUrl);
+
+  const hasTempPassword = Boolean(payload.tempPassword && payload.tempPassword.trim());
+
+  const credentialsBlock = hasTempPassword
+    ? `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;background-color:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #4f46e5;border-radius:8px;">
+        <tr>
+          <td style="padding:18px 20px;">
+            <p style="margin:0 0 12px 0;font-size:13px;font-weight:700;color:#0f172a;text-transform:uppercase;letter-spacing:0.4px;">Your Login Credentials</p>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="120" style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:middle;">Email</td>
+                <td style="padding:5px 0;font-size:13px;font-weight:600;color:#0f172a;vertical-align:middle;word-break:break-all;">${safeEmail}</td>
+              </tr>
+              <tr>
+                <td width="120" style="padding:6px 0;font-size:13px;color:#64748b;vertical-align:middle;">Password</td>
+                <td style="padding:6px 0;vertical-align:middle;">
+                  <span style="display:inline-block;background-color:#eef2ff;color:#312e81;font-family:'Courier New',Courier,monospace;font-size:15px;font-weight:700;padding:5px 12px;border-radius:6px;letter-spacing:0.6px;border:1px solid #c7d2fe;">${escapeHtml(payload.tempPassword || '')}</span>
+                </td>
+              </tr>
+            </table>
+            <p style="margin:12px 0 0 0;font-size:12px;line-height:1.5;color:#475569;">
+              Your student account has already been created and activated. Simply copy the password above and sign in on the Login Page. You can also change or reset your password anytime.
+            </p>
+          </td>
+        </tr>
+      </table>
+    `
+    : `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;background-color:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #4f46e5;border-radius:8px;">
+        <tr>
+          <td style="padding:18px 20px;">
+            <p style="margin:0 0 10px 0;font-size:13px;font-weight:700;color:#0f172a;text-transform:uppercase;letter-spacing:0.4px;">Portal Access Activated</p>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="120" style="padding:4px 0;font-size:13px;color:#64748b;">Email</td>
+                <td style="padding:4px 0;font-size:13px;font-weight:600;color:#0f172a;word-break:break-all;">${safeEmail}</td>
+              </tr>
+            </table>
+            <p style="margin:10px 0 0 0;font-size:12px;line-height:1.5;color:#475569;">
+              Your account is active and approved. Sign in with your existing password, or use the password reset link${
+                payload.resetEmailAlsoDispatched ? ' sent separately to your inbox' : ''
+              } to set a new password.
+            </p>
+          </td>
+        </tr>
+      </table>
+    `;
+
+  const htmlBody = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;padding:28px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;border:1px solid #e2e8f0;overflow:hidden;">
+          <!-- Header -->
+          <tr>
+            <td style="background-color:#132c4e;padding:26px 30px;">
+              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#93c5fd;">OmniCampus University ERP</p>
+              <h1 style="margin:6px 0 0 0;font-size:21px;font-weight:700;color:#ffffff;line-height:1.3;">Admission Approved</h1>
+            </td>
+          </tr>
+
+          <!-- Main Body -->
+          <tr>
+            <td style="padding:28px 30px;font-size:14px;line-height:1.6;color:#334155;">
+              <p style="margin:0 0 12px 0;color:#0f172a;">Dear <strong>${safeName}</strong>,</p>
+              <p style="margin:0 0 18px 0;">
+                Your student registration has been approved and your OmniCampus ERP account is ready to use.
+              </p>
+
+              ${credentialsBlock}
+
+              <!-- Student Profile Summary Table -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 24px 0;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+                <tr>
+                  <td colspan="2" style="background-color:#f8fafc;padding:10px 16px;font-size:12px;font-weight:700;color:#0f172a;border-bottom:1px solid #e2e8f0;">
+                    Student Profile Details
+                  </td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:9px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">Enrollment No</td>
+                  <td style="padding:9px 16px;font-size:12.5px;font-weight:600;color:#0f172a;border-bottom:1px solid #f1f5f9;">${safeEnrollment}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:9px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">Program</td>
+                  <td style="padding:9px 16px;font-size:12.5px;font-weight:600;color:#0f172a;border-bottom:1px solid #f1f5f9;">${safeCourse}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:9px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">Phone</td>
+                  <td style="padding:9px 16px;font-size:12.5px;color:#334155;border-bottom:1px solid #f1f5f9;">${safePhone}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:9px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">City</td>
+                  <td style="padding:9px 16px;font-size:12.5px;color:#334155;border-bottom:1px solid #f1f5f9;">${safeCity}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:9px 16px;font-size:12.5px;color:#64748b;">Address</td>
+                  <td style="padding:9px 16px;font-size:12.5px;color:#334155;">${safeAddress}</td>
+                </tr>
+              </table>
+
+              <!-- Action Buttons -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 20px 0;">
+                <tr>
+                  <td align="center">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td style="padding:4px 6px;">
+                          <a href="${safePortalUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#4f46e5;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:12px 24px;border-radius:8px;">
+                            Sign In to Portal
+                          </a>
+                        </td>
+                        <td style="padding:4px 6px;">
+                          <a href="${safeResetUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#ffffff;color:#1e293b;text-decoration:none;font-weight:600;font-size:13px;padding:11px 20px;border-radius:8px;border:1px solid #cbd5e1;">
+                            Reset Password
+                          </a>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:14px 0 0 0;font-size:12px;color:#64748b;word-break:break-all;">
+                Login URL: <a href="${safePortalUrl}" style="color:#4f46e5;text-decoration:underline;">${safePortalUrl}</a>
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color:#f8fafc;padding:16px 30px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;text-align:center;">
+              OmniCampus University ERP • Admissions Office
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return sendGmailHtmlMessage(
+    accessToken,
+    cleanTo,
+    subject,
+    htmlBody,
+    'Failed to send registration approval email via Gmail.'
+  );
+}
+
+export interface RoleApprovalEmailPayload {
+  toEmail: string;
+  recipientName: string;
+  approvedRole: 'Student' | 'Faculty' | 'Director';
+  department?: string;
+  idNumber?: string;
+  portalUrl: string;
+  resetPasswordUrl?: string;
+  resetEmailAlsoDispatched?: boolean;
+}
+
+/**
+ * Sends a formal "Account Approved" email via Gmail whenever the Administrator approves
+ * a pending Student, Faculty, or Director sign-up request. Always routes the recipient
+ * to the Login Page with options to sign in or reset their password.
+ */
+export async function sendRoleApprovalEmail(
+  accessToken: string,
+  payload: RoleApprovalEmailPayload
+): Promise<{ messageId: string }> {
+  const cleanTo = sanitizeHeaderValue(payload.toEmail).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
+    throw new Error(`Invalid recipient email address: "${payload.toEmail}"`);
+  }
+
+  const subject = sanitizeHeaderValue(
+    `${payload.approvedRole} Account Approved — Sign In to OmniCampus ERP`
+  );
+
+  const safeName = escapeHtml(payload.recipientName);
+  const safeEmail = escapeHtml(cleanTo);
+  const safeRole = escapeHtml(payload.approvedRole);
+  const safeDept = escapeHtml(payload.department || 'Campus');
+  const safeId = escapeHtml(payload.idNumber || 'Assigned upon sign-in');
+  const safePortalUrl = escapeHtml(payload.portalUrl);
+  const resetUrl =
+    payload.resetPasswordUrl ||
+    `${payload.portalUrl}${payload.portalUrl.includes('?') ? '&' : '?'}action=resetPassword`;
+  const safeResetUrl = escapeHtml(resetUrl);
+
+  const htmlBody = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;padding:28px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;border:1px solid #e2e8f0;overflow:hidden;">
+          <!-- Header -->
+          <tr>
+            <td style="background-color:#132c4e;padding:26px 30px;">
+              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#93c5fd;">OmniCampus University ERP</p>
+              <h1 style="margin:6px 0 0 0;font-size:21px;font-weight:700;color:#ffffff;line-height:1.3;">${safeRole} Account Approved</h1>
+            </td>
+          </tr>
+
+          <!-- Main Body -->
+          <tr>
+            <td style="padding:28px 30px;font-size:14px;line-height:1.6;color:#334155;">
+              <p style="margin:0 0 12px 0;color:#0f172a;">Dear <strong>${safeName}</strong>,</p>
+              <p style="margin:0 0 18px 0;">
+                Your <strong>${safeRole}</strong> portal access request has been approved by the Administrator.
+              </p>
+
+              <!-- Account Details Table -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 22px 0;border:1px solid #e2e8f0;border-left:4px solid #4f46e5;border-radius:8px;overflow:hidden;">
+                <tr>
+                  <td width="145" style="padding:10px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">Email</td>
+                  <td style="padding:10px 16px;font-size:12.5px;font-weight:600;color:#0f172a;border-bottom:1px solid #f1f5f9;word-break:break-all;">${safeEmail}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:10px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">Role</td>
+                  <td style="padding:10px 16px;font-size:12.5px;font-weight:600;color:#0f172a;border-bottom:1px solid #f1f5f9;">${safeRole}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:10px 16px;font-size:12.5px;color:#64748b;border-bottom:1px solid #f1f5f9;">Department</td>
+                  <td style="padding:10px 16px;font-size:12.5px;color:#334155;border-bottom:1px solid #f1f5f9;">${safeDept}</td>
+                </tr>
+                <tr>
+                  <td width="145" style="padding:10px 16px;font-size:12.5px;color:#64748b;">ID Number</td>
+                  <td style="padding:10px 16px;font-size:12.5px;font-weight:600;color:#0f172a;">${safeId}</td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 20px 0;font-size:13px;color:#475569;">
+                Sign in with the password you created during registration, or click <strong>Reset Password</strong> below to set a new password.${
+                  payload.resetEmailAlsoDispatched
+                    ? ' A password-reset link has also been sent to your email.'
+                    : ''
+                }
+              </p>
+
+              <!-- Action Buttons -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;">
+                <tr>
+                  <td align="center">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td style="padding:4px 6px;">
+                          <a href="${safePortalUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#4f46e5;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:12px 24px;border-radius:8px;">
+                            Sign In to Portal
+                          </a>
+                        </td>
+                        <td style="padding:4px 6px;">
+                          <a href="${safeResetUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#ffffff;color:#1e293b;text-decoration:none;font-weight:600;font-size:13px;padding:11px 20px;border-radius:8px;border:1px solid #cbd5e1;">
+                            Reset Password
+                          </a>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:14px 0 0 0;font-size:12px;color:#64748b;word-break:break-all;">
+                Login URL: <a href="${safePortalUrl}" style="color:#4f46e5;text-decoration:underline;">${safePortalUrl}</a>
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color:#f8fafc;padding:16px 30px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;text-align:center;">
+              OmniCampus University ERP • Administration
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return sendGmailHtmlMessage(
+    accessToken,
+    cleanTo,
+    subject,
+    htmlBody,
+    'Failed to send account approval email via Gmail.'
+  );
+}
+

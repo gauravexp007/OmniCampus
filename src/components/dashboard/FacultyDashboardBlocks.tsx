@@ -16,6 +16,7 @@ import { useERP } from '../../context/ERPContext';
 import { ERPModuleId, LecturePlanItem, TimetableSlot, DocumentRecord } from '../../types';
 import { AnimatedCounter } from '../common/DribbbleAnimations';
 import { cn } from '../../lib/utils';
+import { formatRealTimestamp } from '../../utils/timeHelpers';
 import { parseTimeToMinutes } from '../timetable/TimetableTypes';
 
 export type FacultyBlockId =
@@ -351,7 +352,7 @@ export const FacultyDashboardBlocks: React.FC<FacultyDashboardBlocksProps> = ({
         recipientId: item.facultyEmail || item.facultyUid || undefined,
         title: `Acknowledgement: Lecture Covered • ${item.courseTitle || item.topicName}`,
         desc: `${currentUser.name} has accepted and taken charge of your lecture "${item.topicName}" on ${formatShortDate(item.date)}${slotLabel}.`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'substitute',
         metadata: {
@@ -367,7 +368,7 @@ export const FacultyDashboardBlocks: React.FC<FacultyDashboardBlocksProps> = ({
         recipientRole: 'Admin',
         title: `Lecture Taken Over • ${item.courseTitle || item.topicName}`,
         desc: `${currentUser.name} took charge of ${item.facultyName}'s lecture "${item.topicName}" on ${formatShortDate(item.date)}${slotLabel}.`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'substitute',
         metadata: {
@@ -530,8 +531,8 @@ export const FacultyDashboardBlocks: React.FC<FacultyDashboardBlocksProps> = ({
         onClick={onCardClick}
         whileHover={onCardClick ? { y: -2 } : undefined}
         className={cn(
-          'relative min-w-0 overflow-hidden theme-dashboard-block backdrop-blur-xs rounded-2xl p-3.5 sm:p-4',
-          'shadow-2xs hover:shadow-md transition-all duration-200 group flex flex-col justify-between min-h-[144px]',
+          'relative min-w-0 overflow-hidden theme-dashboard-block backdrop-blur-xs rounded-xl sm:rounded-2xl p-2.5 sm:p-4',
+          'shadow-2xs hover:shadow-md transition-all duration-200 group flex flex-col justify-between min-h-[116px] sm:min-h-[144px]',
           onCardClick && 'cursor-pointer',
           isBeingDragged && 'opacity-40 ring-2 ring-brand scale-95',
           isDragOver && 'ring-2 ring-brand border-brand bg-brand/5 dark:bg-brand/10'
@@ -554,7 +555,7 @@ export const FacultyDashboardBlocks: React.FC<FacultyDashboardBlocksProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 relative z-10 min-w-0">
+    <div className="grid grid-cols-2 gap-2 sm:gap-3.5 relative z-10 min-w-0">
       {orderedIds.map((blockId) => {
         // -----------------------------------------------------------------
         // 1. TODAY'S LECTURES — NUMBER ONLY

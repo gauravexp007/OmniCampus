@@ -1104,6 +1104,10 @@ html.dark body {
 /* Main workspace viewport behind rectangular bars: transparent to reveal smoky flames */
 #main-module-viewport {
   background-color: transparent !important;
+  will-change: scroll-position;
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+  transform: translateZ(0);
 }
 
 .dark #main-module-viewport,
@@ -1111,29 +1115,33 @@ html.dark body {
   background-color: transparent !important;
 }
 
-/* Top Navbar: Curved floating frosted glass veil that blurs scrolling content and adapts to the ERP gradient behind it */
+/* Top Navbar: Curved floating frosted glass veil (hardware-tuned 12px blur for smooth lag-free scrolling) */
 #top-navbar {
   background: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.56) 0%,
-    rgba(241, 245, 249, 0.44) 52%,
-    rgba(226, 232, 240, 0.38) 100%
+    rgba(255, 255, 255, 0.64) 0%,
+    rgba(241, 245, 249, 0.54) 52%,
+    rgba(226, 232, 240, 0.48) 100%
   ) !important;
-  backdrop-filter: blur(22px) saturate(1.55) brightness(1.03);
-  -webkit-backdrop-filter: blur(22px) saturate(1.55) brightness(1.03);
-  border-color: rgba(255, 255, 255, 0.68) !important;
+  backdrop-filter: blur(12px) saturate(1.22);
+  -webkit-backdrop-filter: blur(12px) saturate(1.22);
+  border-color: rgba(255, 255, 255, 0.72) !important;
+  transform: translateZ(0);
+  contain: layout style;
 }
 
 .dark #top-navbar {
   background: linear-gradient(
     135deg,
-    rgba(24, 29, 38, 0.56) 0%,
-    rgba(34, 41, 53, 0.48) 52%,
-    rgba(52, 62, 78, 0.42) 100%
+    rgba(24, 29, 38, 0.66) 0%,
+    rgba(34, 41, 53, 0.58) 52%,
+    rgba(52, 62, 78, 0.52) 100%
   ) !important;
-  backdrop-filter: blur(22px) saturate(1.45) brightness(1.04);
-  -webkit-backdrop-filter: blur(22px) saturate(1.45) brightness(1.04);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
   border-color: rgba(255, 255, 255, 0.14) !important;
+  transform: translateZ(0);
+  contain: layout style;
 }
 
 /* Sidebar in Dark Mode (#2F3645 with all-around curved border) */
@@ -1852,12 +1860,23 @@ select option:focus,
   border-color: #55666d !important;
 }
 
-/* Mobile Bottom Navigation in Dark Mode (#27323a with #55666d border) */
+/* Mobile Bottom Navigation: Floating Curved Frosted Glass Veil (Dark Mode) */
 .dark #mobile-bottom-navigation,
 .dark #mobile-bottom-nav,
 .dark .mobile-bottom-nav {
-  background-color: #27323a !important;
-  border-top-color: #55666d !important;
+  background: linear-gradient(
+    135deg,
+    rgba(24, 29, 38, 0.76) 0%,
+    rgba(34, 41, 53, 0.72) 55%,
+    rgba(52, 62, 78, 0.66) 100%
+  ) !important;
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow:
+    0 12px 32px -6px rgba(0, 0, 0, 0.58),
+    0 3px 12px -2px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
 }
 
 /* Command Palette dialog in Dark Mode (#435055 with #55666d border) */
@@ -2506,9 +2525,23 @@ body.dark,
   background-clip: padding-box;
 }
 
-/* 3. Mobile Bottom Navigation Dock & Sheets */
+/* 3. Mobile Bottom Navigation Floating Curved Frosted Dock & Sheets */
 #mobile-bottom-navigation {
-  box-shadow: var(--neu-dock) !important;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(241, 245, 249, 0.72) 55%,
+    rgba(226, 232, 240, 0.66) 100%
+  ) !important;
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  border: 1px solid rgba(255, 255, 255, 0.8) !important;
+  box-shadow:
+    0 10px 28px -6px rgba(15, 23, 42, 0.2),
+    0 2px 10px -2px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+  transform: translateZ(0);
+  contain: layout style;
 }
 
 #mobile-bottom-navigation button[id^="mobile-nav-"] {
@@ -2516,11 +2549,7 @@ body.dark,
 }
 
 #mobile-bottom-navigation button[id^="mobile-nav-"]:active {
-  box-shadow: var(--neu-pressed) !important;
-}
-
-#mobile-bottom-navigation button[id^="mobile-nav-"].font-bold {
-  box-shadow: var(--neu-recessed) !important;
+  transform: scale(0.95);
 }
 
 /* 4. Cards, Banners, Blocks, Bento Cards, Modals & Dropdown Panels */
@@ -2556,30 +2585,15 @@ body.dark,
   background-clip: padding-box;
 }
 
-/* Global module cards inside main viewport (shadow-only; never touches background or border colors) */
+/* Global top-level module cards inside main viewport (lightweight 2-pass shadow; avoids nested child repaint lag during scroll) */
 #main-module-viewport :is(div, section, article, aside, form):is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(
   .bg-white,
   .bg-white\/90,
   .bg-white\/80,
-  .bg-white\/70,
-  .bg-slate-50,
   .bg-slate-800,
   .bg-slate-900
 ):not(.depth-input-container):not([role="radiogroup"]):not([data-segmented-toggle]) {
   box-shadow: var(--neu-extrude-md);
-}
-
-/* Refined softer elevation for nested inner cards to avoid muddy double shadows */
-#main-module-viewport :is(.bento-card, .theme-section-card, .theme-dashboard-block, .theme-header-banner, .high-density-card, .hotel-card, .bg-white, .bg-slate-800, .bg-slate-900)
-  :is(div, section, article):is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(
-    .bg-white,
-    .bg-white\/90,
-    .bg-white\/80,
-    .bg-slate-50,
-    .bg-slate-50\/80,
-    .bg-slate-100
-  ):not(.depth-input-container):not([role="radiogroup"]):not([data-segmented-toggle]) {
-  box-shadow: var(--neu-extrude-sm);
 }
 
 /* 5. Buttons & Interactive Controls (Shadow-only; preserves exact button colors & gradients) */
@@ -2668,4 +2682,138 @@ button.bg-teal-600:active {
 [role="radiogroup"] [role="radio"][aria-checked="true"] {
   box-shadow: var(--neu-extrude-sm) !important;
 }
+
+/* ============================================================================
+ * MOBILE RESPONSIVENESS, STABILITY & 60FPS SMOOTH SCROLLING OPTIMIZATIONS
+ * Preserves full light/dark theme aesthetics while eliminating touch jank,
+ * sticky hover traps, and horizontal overflow on phones & tablets.
+ * ============================================================================ */
+
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+select,
+input,
+textarea {
+  touch-action: manipulation;
+}
+
+/* Smooth momentum scrolling for horizontal tables and scrollable containers */
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+#main-module-viewport {
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+}
+
+/* Prevent sticky hover-lift transforms on pure touch screens */
+@media (hover: none) and (pointer: coarse) {
+  .hover-lift:hover,
+  .theme-card:hover,
+  .theme-section-card:hover {
+    transform: none !important;
+  }
+}
+
+/* Lighten multi-layer box-shadow repaints during mobile scrolling for silky 60fps */
+@media (max-width: 767px) {
+  :root {
+    --neu-extrude: 4px 4px 10px rgba(15, 23, 42, 0.1), -3px -3px 8px rgba(255, 255, 255, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    --neu-extrude-hover: 5px 5px 12px rgba(15, 23, 42, 0.12), -3px -3px 8px rgba(255, 255, 255, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    --neu-extrude-sm: 2px 2px 6px rgba(15, 23, 42, 0.09), -2px -2px 5px rgba(255, 255, 255, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  }
+
+  .dark {
+    --neu-extrude: 4px 4px 10px rgba(0, 0, 0, 0.45), -2px -2px 6px rgba(255, 255, 255, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --neu-extrude-hover: 5px 5px 12px rgba(0, 0, 0, 0.5), -2px -2px 6px rgba(255, 255, 255, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --neu-extrude-sm: 2px 2px 6px rgba(0, 0, 0, 0.4), -1px -1px 4px rgba(255, 255, 255, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  /* Ensure select elements & text inputs never exceed mobile container widths */
+  #main-module-viewport select,
+  #main-module-viewport input[type="text"],
+  #main-module-viewport input[type="search"],
+  #main-module-viewport input[type="email"],
+  #main-module-viewport input[type="date"] {
+    max-width: 100%;
+  }
+
+  /* Prevent modals and charts from causing page-level horizontal scroll */
+  #main-module-viewport .recharts-responsive-container {
+    min-width: 0;
+  }
+
+  /* ========================================================================
+   * COMPACT SMALL-LAYOUT STRUCTURE FOR MOBILE VIEW (< 768px)
+   * Scales card density, radii, section spacing, headings, and tables across
+   * all 20 ERP modules so mobile feels crisp, dense, and native without
+   * altering desktop (>= 768px) layout geometry.
+   * ======================================================================== */
+  #main-module-viewport .theme-section-card,
+  #main-module-viewport .theme-header-banner,
+  #main-module-viewport .theme-card {
+    border-radius: 1rem;
+    padding: 0.75rem;
+  }
+
+  #main-module-viewport .rounded-3xl {
+    border-radius: 1rem;
+  }
+
+  #main-module-viewport .p-6 {
+    padding: 0.85rem;
+  }
+
+  #main-module-viewport .p-5 {
+    padding: 0.75rem;
+  }
+
+  #main-module-viewport .space-y-6 > :not(:first-child) {
+    margin-top: 0.85rem;
+  }
+
+  #main-module-viewport .space-y-5 > :not(:first-child) {
+    margin-top: 0.75rem;
+  }
+
+  #main-module-viewport .gap-6 {
+    gap: 0.75rem;
+  }
+
+  #main-module-viewport .gap-5 {
+    gap: 0.65rem;
+  }
+
+  #main-module-viewport h1 {
+    font-size: 1.125rem;
+    line-height: 1.35;
+  }
+
+  #main-module-viewport h2 {
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+
+  #main-module-viewport h3 {
+    font-size: 0.875rem;
+    line-height: 1.35;
+  }
+
+  #main-module-viewport table th,
+  #main-module-viewport table td {
+    padding: 0.45rem 0.55rem;
+    font-size: 0.75rem;
+  }
+}
+
 

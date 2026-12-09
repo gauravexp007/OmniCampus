@@ -4,17 +4,26 @@ import { updatePassword } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import {
+  confirmEmailLinkPasswordReset,
+  dispatchFormalPasswordResetEmail,
+  formatPasswordResetAuthError,
+  performDirectPasswordReset,
+} from '../../services/mailService';
+import {
+  isValidEmailAddress,
+  validateDirectPasswordResetInput,
+} from '../../utils/passwordResetHelpers';
+import {
   Lock,
+  Mail,
   Eye,
   EyeOff,
   CheckCircle2,
   AlertCircle,
   KeyRound,
   ArrowRight,
-  ShieldCheck,
-  Check,
-  GraduationCap,
   LogOut,
+  Send,
 } from 'lucide-react';
 
 export interface StudentOnboardingSummary {
@@ -29,55 +38,51 @@ export interface StudentOnboardingSummary {
 
 interface SetNewPasswordScreenProps {
   email?: string;
+  oobCode?: string;
   token?: string;
   mode?: 'reset' | 'firstLogin';
   studentProfile?: StudentOnboardingSummary;
-  onComplete: () => void | Promise<void>;
+  onComplete: (updatedEmail?: string) => void | Promise<void>;
   onSignOut?: () => void;
 }
 
 export const SetNewPasswordScreen: React.FC<SetNewPasswordScreenProps> = ({
   email = '',
-  token = '',
+  oobCode = '',
   mode = 'reset',
   studentProfile,
   onComplete,
   onSignOut,
 }) => {
   const isFirstLogin = mode === 'firstLogin';
+  const hasSignedInMatchingUser = Boolean(
+    auth.currentUser &&
+      (!email || auth.currentUser.email?.toLowerCase() === email.trim().toLowerCase())
+  );
+  const canUpdateDirectlyWithoutCurrentPwd = isFirstLogin || Boolean(oobCode) || hasSignedInMatchingUser;
+
+  const [resetTab, setResetTab] = useState<'direct' | 'email'>('direct');
+  const [accountEmail, setAccountEmail] = useState(studentProfile?.email || email || '');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [savedEmail, setSavedEmail] = useState<string | null>(null);
+  const [sentEmailLinkTo, setSentEmailLinkTo] = useState<string | null>(null);
 
-  const getStrength = (pwd: string) => {
-    if (!pwd) return { score: 0, label: '', color: 'bg-slate-700' };
-    let score = 0;
-    if (pwd.length >= 6) score += 1;
-    if (pwd.length >= 8) score += 1;
-    if (/[0-9]/.test(pwd)) score += 1;
-    if (/[^A-Za-z0-9]/.test(pwd)) score += 1;
-    if (score <= 1) return { score: 1, label: 'Weak', color: 'bg-rose-500' };
-    if (score === 2) return { score: 2, label: 'Fair', color: 'bg-amber-400' };
-    if (score === 3) return { score: 3, label: 'Good', color: 'bg-emerald-400' };
-    return { score: 4, label: 'Strong', color: 'bg-emerald-400' };
-  };
-
-  const strength = getStrength(newPassword);
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleDirectOrCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (newPassword.length < 6) {
-      setError('Password must contain at least 6 characters.');
+      setError('Password must be at least 6 characters.');
       return;
     }
-
     if (newPassword !== confirmPassword) {
-      setError('Passwords do not match. Please re-enter both fields.');
+      setError('Passwords do not match.');
       return;
     }
 
@@ -85,11 +90,9 @@ export const SetNewPasswordScreen: React.FC<SetNewPasswordScreenProps> = ({
     try {
       if (isFirstLogin) {
         if (!auth.currentUser) {
-          throw new Error('Your login session expired. Please sign in again.');
+          throw new Error('Session expired. Please sign in again.');
         }
         await updatePassword(auth.currentUser, newPassword);
-
-        // Persist completion flag immediately so a page refresh does not re-prompt
         const nowIso = new Date().toISOString();
         await setDoc(
           doc(db, 'users', auth.currentUser.uid),
@@ -100,290 +103,312 @@ export const SetNewPasswordScreen: React.FC<SetNewPasswordScreenProps> = ({
           },
           { merge: true }
         );
+        setSavedEmail(auth.currentUser.email || accountEmail);
+      } else if (oobCode) {
+        const res = await confirmEmailLinkPasswordReset(oobCode, newPassword);
+        setSavedEmail(res.email);
+      } else if (hasSignedInMatchingUser && auth.currentUser) {
+        await updatePassword(auth.currentUser, newPassword);
+        setSavedEmail(auth.currentUser.email || accountEmail);
       } else {
-        if (auth.currentUser) {
-          await updatePassword(auth.currentUser, newPassword);
+        const validationErr = validateDirectPasswordResetInput({
+          email: accountEmail,
+          currentPassword,
+          newPassword,
+          confirmPassword,
+        });
+        if (validationErr) {
+          setError(validationErr);
+          setIsLoading(false);
+          return;
         }
-
-        // Record password reset audit in Firestore
-        try {
-          if (email) {
-            const resetLogRef = doc(db, 'password_resets', `${Date.now()}`);
-            await setDoc(
-              resetLogRef,
-              {
-                email: email.toLowerCase(),
-                token: token || 'direct',
-                resetAt: new Date().toISOString(),
-                status: 'Completed',
-              },
-              { merge: true }
-            );
-          }
-        } catch (logErr) {
-          console.warn('Reset audit notice:', logErr);
-        }
+        const res = await performDirectPasswordReset({
+          email: accountEmail,
+          currentPassword,
+          newPassword,
+        });
+        setSavedEmail(res.email);
       }
+    } catch (err: unknown) {
+      setError(
+        formatPasswordResetAuthError(err, 'Could not save your new password. Please try again.')
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      setIsSuccess(true);
-    } catch (err: any) {
-      console.warn('Password update note:', err);
-      if (err?.code === 'auth/requires-recent-login') {
-        setError('For security, please sign out and sign in again before updating your password.');
-      } else {
-        setError(err?.message || 'Failed to update credentials. Please verify network access.');
-      }
+  const handleSendResetEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (!isValidEmailAddress(accountEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await dispatchFormalPasswordResetEmail(accountEmail);
+      setSentEmailLinkTo(res.recipientEmail);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to send reset link.');
     } finally {
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen w-screen bg-[#8fa9cb] flex items-center justify-center p-4 font-sans text-slate-900 antialiased selection:bg-[#132c4e] selection:text-white">
+    <div className="min-h-[100dvh] w-full bg-slate-100 flex items-center justify-center p-4 font-sans text-slate-900 antialiased overflow-y-auto">
       <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 12 }}
+        initial={{ opacity: 0, scale: 0.97, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.3 }}
-        className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-white/80 overflow-hidden"
+        transition={{ duration: 0.2 }}
+        className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden"
       >
-        {/* Header */}
-        <div className="bg-[#132c4e] text-white p-6 text-center space-y-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[10px] font-bold text-slate-200 mb-1">
-            {isFirstLogin ? (
-              <>
-                <GraduationCap className="w-3.5 h-3.5 text-emerald-400" />
-                <span>First-Time Student Activation</span>
-              </>
-            ) : (
-              <>
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Special Password Reset Window</span>
-              </>
+        {/* Simple Header */}
+        <div className="px-6 py-5 border-b border-slate-100 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#132c4e] text-white flex items-center justify-center shrink-0">
+            <KeyRound className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              {isFirstLogin ? 'Set New Password' : 'Reset Password'}
+            </h2>
+            {accountEmail && (
+              <p className="text-xs text-slate-500 truncate max-w-[280px]">{accountEmail}</p>
             )}
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-white/10 mx-auto flex items-center justify-center border border-white/20">
-            <KeyRound className="w-6 h-6 text-white" />
-          </div>
-          <h2 className="text-lg font-bold">
-            {isFirstLogin
-              ? 'Welcome! Your Student Profile is Ready'
-              : 'University ERP Security Gateway'}
-          </h2>
-          <p className="text-xs text-slate-300">
-            {isFirstLogin
-              ? 'Create your own personal password to enter your Student Portal'
-              : 'Reset your password for your account on University ERP'}
-          </p>
         </div>
 
-        {/* Content */}
-        <div className="p-6 sm:p-7 space-y-5">
-          {isSuccess ? (
-            <div className="space-y-4 text-center">
-              <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-7 h-7" />
+        {/* Body */}
+        <div className="p-6 space-y-4">
+          {savedEmail ? (
+            <div className="py-2 text-center space-y-4">
+              <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900">
-                  {isFirstLogin
-                    ? 'Personal Password Set & Profile Activated'
-                    : 'Password Successfully Established'}
-                </h3>
+                <h3 className="text-sm font-bold text-slate-900">New Password Saved</h3>
                 <p className="text-xs text-slate-600">
-                  Your credentials for account{' '}
-                  <strong>{studentProfile?.email || email || 'your account'}</strong> have been
-                  saved securely.
+                  Your password for <strong className="text-slate-900">{savedEmail}</strong> has
+                  been updated.
                 </p>
               </div>
               <button
-                onClick={onComplete}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[#132c4e] hover:bg-[#1c3e6b] text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer"
+                type="button"
+                onClick={() => void onComplete(savedEmail)}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[#132c4e] hover:bg-[#1c3e6b] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
               >
-                <span>
-                  {isFirstLogin ? 'Open My Student Dashboard' : 'Proceed to University Sign-In'}
-                </span>
+                <span>{isFirstLogin ? 'Continue to Dashboard' : 'Sign In'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
+          ) : sentEmailLinkTo ? (
+            <div className="py-2 text-center space-y-4">
+              <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900">Reset Link Sent</h3>
+                <p className="text-xs text-slate-600">
+                  Check <strong className="text-slate-900">{sentEmailLinkTo}</strong> and open the
+                  link to set your new password.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onComplete(sentEmailLinkTo)}
+                className="w-full py-2.5 px-4 bg-[#132c4e] hover:bg-[#1c3e6b] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Back to Sign In
+              </button>
+            </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {isFirstLogin && studentProfile ? (
-                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80">
-                    <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>Auto-Created Student Profile</span>
-                    </div>
-                    {studentProfile.enrollmentNo && (
-                      <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        {studentProfile.enrollmentNo}
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 gap-1 text-[11px]">
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Full Name:</span>
-                      <span className="font-semibold text-slate-900 text-right">
-                        {studentProfile.name}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Authorized Email:</span>
-                      <span className="font-semibold text-indigo-700 text-right break-all">
-                        {studentProfile.email}
-                      </span>
-                    </div>
-                    {studentProfile.program && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-500">Course Preferred:</span>
-                        <span className="font-semibold text-slate-800 text-right">
-                          {studentProfile.program}
-                        </span>
-                      </div>
-                    )}
-                    {studentProfile.phone && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-500">Phone:</span>
-                        <span className="font-medium text-slate-700 text-right">
-                          {studentProfile.phone}
-                        </span>
-                      </div>
-                    )}
-                    {studentProfile.city && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-500">City:</span>
-                        <span className="font-medium text-slate-700 text-right">
-                          {studentProfile.city}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1 text-xs">
-                  <div className="flex items-center gap-2 font-bold text-slate-900">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <span>Legitimate Authorization Verified</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    Account:{' '}
-                    <strong className="text-slate-800">
-                      {email || 'Authorized Campus Account'}
-                    </strong>
-                  </p>
+            <>
+              {/* Two Clear Buttons when opened as standalone Reset Password */}
+              {!canUpdateDirectlyWithoutCurrentPwd && (
+                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetTab('email');
+                      setError(null);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      resetTab === 'email'
+                        ? 'bg-white text-[#132c4e] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Reset via Email</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetTab('direct');
+                      setError(null);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      resetTab === 'direct'
+                        ? 'bg-white text-[#132c4e] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Direct Reset</span>
+                  </button>
                 </div>
               )}
 
               {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
 
-              {/* New Password */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-slate-800">
-                    {isFirstLogin ? 'Create Your New Password' : 'New Security Password'}{' '}
-                    <span className="text-rose-500">*</span>
-                  </label>
-                  {newPassword && (
-                    <span
-                      className={`text-[10px] font-bold uppercase tracking-wider ${
-                        strength.score <= 1
-                          ? 'text-rose-500'
-                          : strength.score === 2
-                          ? 'text-amber-500'
-                          : 'text-emerald-500'
-                      }`}
-                    >
-                      {strength.label}
-                    </span>
-                  )}
-                </div>
-                <div className="relative flex items-center">
-                  <Lock className="w-4 h-4 absolute left-3.5 text-slate-400" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Enter your new personal password"
-                    className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
-                  />
+              {!canUpdateDirectlyWithoutCurrentPwd && resetTab === 'email' ? (
+                <form onSubmit={handleSendResetEmail} className="space-y-4">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Email Address
+                    </label>
+                    <div className="relative flex items-center">
+                      <Mail className="w-4 h-4 absolute left-3.5 text-slate-400" />
+                      <input
+                        type="email"
+                        required
+                        value={accountEmail}
+                        onChange={(e) => setAccountEmail(e.target.value)}
+                        placeholder="name@university.edu"
+                        className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
+                      />
+                    </div>
+                  </div>
                   <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+                    type="submit"
+                    disabled={isLoading}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[#132c4e] hover:bg-[#1c3e6b] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {isLoading ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>Sending...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Send Reset Link</span>
+                      </>
+                    )}
                   </button>
-                </div>
-              </div>
-
-              {/* Confirm Password */}
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-800">
-                  Confirm New Password <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative flex items-center">
-                  <Lock className="w-4 h-4 absolute left-3.5 text-slate-400" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter your new password"
-                    className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
-                  />
-                </div>
-              </div>
-
-              {/* Checklist */}
-              <div className="space-y-1 text-[11px] text-slate-500 pt-1">
-                <div className="flex items-center gap-1.5">
-                  <Check
-                    className={`w-3 h-3 ${
-                      newPassword.length >= 6 ? 'text-emerald-500' : 'text-slate-300'
-                    }`}
-                  />
-                  <span>At least 6 characters long</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Check
-                    className={`w-3 h-3 ${
-                      newPassword && newPassword === confirmPassword
-                        ? 'text-emerald-500'
-                        : 'text-slate-300'
-                    }`}
-                  />
-                  <span>Passwords match exactly</span>
-                </div>
-              </div>
-
-              <div className="pt-2">
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[#132c4e] hover:bg-[#1a3861] text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-60"
-                >
-                  {isLoading ? (
+                </form>
+              ) : (
+                <form onSubmit={handleDirectOrCodeSubmit} className="space-y-3">
+                  {!canUpdateDirectlyWithoutCurrentPwd && (
                     <>
-                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Saving Personal Password...</span>
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Email Address
+                        </label>
+                        <div className="relative flex items-center">
+                          <Mail className="w-4 h-4 absolute left-3.5 text-slate-400" />
+                          <input
+                            type="email"
+                            required
+                            value={accountEmail}
+                            onChange={(e) => setAccountEmail(e.target.value)}
+                            placeholder="name@university.edu"
+                            className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Current / Emailed Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <Lock className="w-4 h-4 absolute left-3.5 text-slate-400" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            placeholder="Enter current password"
+                            className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
+                          />
+                        </div>
+                      </div>
                     </>
-                  ) : (
-                    <span>
-                      {isFirstLogin
-                        ? 'Save My Password & Activate Profile'
-                        : 'Save New Password & Authorize'}
-                    </span>
                   )}
-                </button>
-              </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      New Password
+                    </label>
+                    <div className="relative flex items-center">
+                      <Lock className="w-4 h-4 absolute left-3.5 text-slate-400" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Minimum 6 characters"
+                        className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Confirm New Password
+                    </label>
+                    <div className="relative flex items-center">
+                      <Lock className="w-4 h-4 absolute left-3.5 text-slate-400" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter new password"
+                        className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-[#132c4e] focus:bg-white transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isLoading}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[#132c4e] hover:bg-[#1c3e6b] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-60 mt-1"
+                  >
+                    {isLoading ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>Saving...</span>
+                      </>
+                    ) : (
+                      <span>Save New Password</span>
+                    )}
+                  </button>
+                </form>
+              )}
 
               <div className="text-center pt-1">
                 {isFirstLogin && onSignOut ? (
@@ -398,14 +423,14 @@ export const SetNewPasswordScreen: React.FC<SetNewPasswordScreenProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={onComplete}
+                    onClick={() => void onComplete()}
                     className="text-xs text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
                   >
-                    Return to University Sign In
+                    Back to Sign In
                   </button>
                 )}
               </div>
-            </form>
+            </>
           )}
         </div>
       </motion.div>

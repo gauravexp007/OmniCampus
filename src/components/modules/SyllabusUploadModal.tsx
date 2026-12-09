@@ -1,16 +1,12 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Upload,
-  FileText,
-  Sparkles,
   X,
   Calendar,
   Clock,
   AlertTriangle,
   CheckCircle2,
   Trash2,
-  BookOpen,
-  GraduationCap,
   CalendarOff,
   Loader2,
   Plus,
@@ -30,7 +26,10 @@ import {
   scheduleSyllabusTopics,
   getUpcomingGovernmentHolidays,
   formatIsoDateLocal,
+  parseStructuredSyllabusText,
+  capitalizeTopicFirstLetter,
 } from '../../utils/syllabusScheduler';
+import { extractReadableLecturePlanError } from '../../utils/lecturePlanCompat';
 import { cn } from '../../lib/utils';
 
 interface SyllabusUploadModalProps {
@@ -100,6 +99,15 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
   const [subjectName, setSubjectName] = useState<string>(defaultSubject || firstSlotMeta.subject);
   const [startDate, setStartDate] = useState<string>(todayIso);
   const [skipOccupiedSlots, setSkipOccupiedSlots] = useState<boolean>(true);
+
+  // Sync defaults whenever the modal opens or faculty timetable slots hydrate from Firestore
+  useEffect(() => {
+    if (!isOpen) return;
+    setProgram(defaultProgram || firstSlotMeta.program);
+    setSemester(defaultSemester || firstSlotMeta.semester);
+    setSubjectName(defaultSubject || firstSlotMeta.subject);
+    setAiError(null);
+  }, [isOpen, defaultProgram, defaultSemester, defaultSubject, firstSlotMeta]);
 
   // Uploaded file / syllabus text state
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
@@ -235,12 +243,27 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
   };
 
   const handleAnalyzeWithAI = async () => {
-    if (!syllabusText.trim() && !uploadedFileBase64) {
+    const trimmedText = syllabusText.trim();
+    if (!trimmedText && !uploadedFileBase64) {
       setAiError('Please upload a syllabus file or paste comma-separated syllabus units & topics first.');
       return;
     }
 
     setAiError(null);
+
+    // For plain-text / CSV / TXT / MD syllabi (no binary PDF/image), parse structured Units & topics
+    // deterministically first so date generation works instantaneously without network/API failures.
+    if (!uploadedFileBase64 && trimmedText) {
+      const structured = parseStructuredSyllabusText(trimmedText);
+      if (structured.topics.length > 0) {
+        setDetectedTopics(structured.topics);
+        if (!subjectName && structured.detectedSubject) {
+          setSubjectName(structured.detectedSubject);
+        }
+        return;
+      }
+    }
+
     setIsAnalyzing(true);
 
     try {
@@ -248,7 +271,7 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          syllabusText: syllabusText.trim() || undefined,
+          syllabusText: trimmedText || undefined,
           fileBase64: uploadedFileBase64 || undefined,
           mimeType: uploadedFileMime || undefined,
           fileName: uploadedFileName || 'syllabus.csv',
@@ -259,20 +282,35 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         }),
       });
 
-      const data = (await response.json()) as {
+      const rawBody = await response.text();
+      let data: {
         topics?: DetectedSyllabusTopic[];
         detectedSubject?: string;
         error?: string;
-      };
+      } = {};
+      if (rawBody) {
+        try {
+          data = JSON.parse(rawBody) as typeof data;
+        } catch {
+          data = {
+            error: response.ok
+              ? 'Received an unexpected non-JSON response from the syllabus parser.'
+              : `Syllabus parser service returned HTTP ${response.status}. Please retry or paste your topics as CSV/text.`,
+          };
+        }
+      }
 
       if (!response.ok) {
-        setAiError(data.error || 'AI syllabus analysis failed. Please try again.');
+        setAiError(data.error || 'Syllabus parsing failed. Please try again.');
         return;
       }
 
-      const topics = Array.isArray(data.topics) ? data.topics : [];
+      const topics = (Array.isArray(data.topics) ? data.topics : []).map((t) => ({
+        ...t,
+        topicName: capitalizeTopicFirstLetter(t.topicName),
+      }));
       if (topics.length === 0) {
-        setAiError('No lecture topics were detected. Ensure the syllabus contains units and comma-separated topics.');
+        setAiError('No lecture topics found. Ensure the syllabus has units and comma-separated topics.');
         return;
       }
 
@@ -281,7 +319,11 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         setSubjectName(data.detectedSubject);
       }
     } catch {
-      setAiError('Unable to reach the AI syllabus parser service. Please verify your connection and retry.');
+      setAiError(
+        uploadedFileBase64
+          ? 'Could not extract PDF/image right now. Retry or paste your syllabus topics as text/CSV.'
+          : 'Could not parse syllabus right now. Please check your connection and retry.'
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -320,7 +362,7 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         scheduleResult.scheduled.map((item) => ({
           date: item.date,
           timeSlot: item.timeSlot,
-          topicName: item.topicName,
+          topicName: capitalizeTopicFirstLetter(item.topicName),
           unit: item.unit,
           program: item.program || program,
           courseCode: item.courseCode || selectedSubjectMeta?.code || undefined,
@@ -341,9 +383,13 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         setUploadedFileMime('');
         setSyllabusText('');
         onClose();
+      } else {
+        setAiError(
+          'No future lecture dates were saved. Please choose today or a future start date and try again.'
+        );
       }
-    } catch {
-      setAiError('Could not save generated lecture plan entries. Please try again.');
+    } catch (err) {
+      setAiError(extractReadableLecturePlanError(err));
     } finally {
       setIsCommitting(false);
     }
@@ -355,39 +401,38 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
     <RightSideModal
       isOpen={isOpen}
       onClose={onClose}
-      maxWidthClass="max-w-4xl"
-      panelClassName="bg-white dark:bg-[#232832] rounded-3xl border border-slate-200 dark:border-[#4b5262] shadow-2xl p-5 sm:p-7 space-y-5 text-slate-900 dark:text-white"
+      maxWidthClass="max-w-3xl"
+      panelClassName="bg-white dark:bg-[#232832] rounded-2xl border border-slate-200 dark:border-[#4b5262] shadow-2xl p-4 sm:p-6 space-y-4 text-slate-900 dark:text-white"
     >
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-[#373e4b]">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-brand text-white flex items-center justify-center shadow-sm shrink-0">
-            <Sparkles className="w-5 h-5" />
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-[#373e4b]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-brand text-white flex items-center justify-center shrink-0">
+            <FileSpreadsheet className="w-4.5 h-4.5" />
           </div>
-          <div>
-            <h3 className="text-lg font-black tracking-tight text-slate-950 dark:text-white">
-              AI Syllabus Upload &amp; Auto-Schedule
+          <div className="min-w-0">
+            <h3 className="text-base sm:text-lg font-bold tracking-tight text-slate-950 dark:text-white truncate">
+              Syllabus Upload &amp; Auto-Schedule
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-300 mt-0.5">
-              Upload a CSV, TXT, or PDF syllabus with units &amp; comma-separated topics. Dates auto-map to your timetable, skipping weekends &amp; government holidays.
+            <p className="text-xs text-slate-500 dark:text-slate-300 truncate">
+              Upload or paste unit topics to auto-assign timetable dates.
             </p>
           </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="p-2 rounded-xl text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#323846] cursor-pointer"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#323846] cursor-pointer"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4.5 h-4.5" />
         </button>
       </div>
 
-      {/* Step 1: Course, Semester, Subject & Start Date */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Course, Semester, Subject & Start Date */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div>
-          <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-            <GraduationCap className="w-3.5 h-3.5 text-brand" />
-            <span>Course / Program</span>
+          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+            Course
           </label>
           <select
             value={program}
@@ -395,7 +440,7 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
               setProgram(e.target.value);
               setSubjectName('');
             }}
-            className="w-full py-2.5 px-3 text-xs font-bold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
+            className="w-full py-2 px-2.5 text-xs font-semibold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
           >
             {TIMETABLE_PROGRAMS.map((prog) => (
               <option key={prog} value={prog}>
@@ -406,9 +451,8 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-            <BookOpen className="w-3.5 h-3.5 text-brand" />
-            <span>Semester</span>
+          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+            Semester
           </label>
           <select
             value={semester}
@@ -416,7 +460,7 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
               setSemester(Number(e.target.value));
               setSubjectName('');
             }}
-            className="w-full py-2.5 px-3 text-xs font-bold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
+            className="w-full py-2 px-2.5 text-xs font-semibold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
           >
             {TIMETABLE_SEMESTERS.map((sem) => (
               <option key={sem} value={sem}>
@@ -427,15 +471,15 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1">
+          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
             Subject
           </label>
           <select
             value={subjectName}
             onChange={(e) => setSubjectName(e.target.value)}
-            className="w-full py-2.5 px-3 text-xs font-bold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
+            className="w-full py-2 px-2.5 text-xs font-semibold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
           >
-            <option value="">All / Match Timetable Subject</option>
+            <option value="">Match Timetable</option>
             {subjectOptions.map((sub) => (
               <option key={`${sub.code}-${sub.name}`} value={sub.name}>
                 {sub.code ? `${sub.code} — ${sub.name}` : sub.name}
@@ -445,83 +489,57 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5 text-brand" />
-            <span>Start Scheduling From</span>
+          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+            Start Date
           </label>
           <input
             type="date"
             min={todayIso}
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
-            className="w-full py-2 px-3 text-xs font-bold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
+            className="w-full py-1.5 px-2.5 text-xs font-semibold bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand"
           />
         </div>
       </div>
 
-      {/* Timetable Slot Detection Banner */}
+      {/* Slim Timetable Summary Strip */}
       {timetableMatch.slots.length > 0 ? (
-        <div className="p-3.5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300/80 dark:border-emerald-700/60 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>
-                Detected {timetableMatch.slots.length} assigned timetable{' '}
-                {timetableMatch.slots.length === 1 ? 'lecture' : 'lectures'}/week
-                {timetableMatch.matchLevel === 'subject'
-                  ? ` for ${subjectName}`
-                  : timetableMatch.matchLevel === 'course-semester'
-                  ? ` for ${program} · Sem ${semester}`
-                  : ' across your teaching timetable'}
-              </span>
-            </div>
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-900 dark:text-emerald-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={skipOccupiedSlots}
-                onChange={(e) => setSkipOccupiedSlots(e.target.checked)}
-                className="w-3.5 h-3.5 accent-brand cursor-pointer"
-              />
-              <span>Skip already planned slots</span>
-            </label>
+        <div className="px-3 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/90 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="font-bold text-emerald-900 dark:text-emerald-200">
+              {timetableMatch.slots.length} {timetableMatch.slots.length === 1 ? 'lecture' : 'lectures'}/week
+            </span>
+            <span className="text-[11px] text-emerald-800/80 dark:text-emerald-300/85 truncate">
+              {timetableMatch.slots
+                .map((slot) => `${slot.day.slice(0, 3)} ${slot.time}`)
+                .join(' · ')}
+            </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {timetableMatch.slots.map((slot) => (
-              <span
-                key={slot.id}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/90 dark:bg-[#1a1f28] border border-emerald-200 dark:border-emerald-800/70 text-[11px] font-bold text-slate-800 dark:text-slate-100"
-              >
-                <span className="font-black text-emerald-700 dark:text-emerald-300">
-                  {slot.day.slice(0, 3)}
-                </span>
-                <span className="font-mono text-[10px]">{slot.time}</span>
-                {slot.courseCode && (
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                    ({slot.courseCode})
-                  </span>
-                )}
-              </span>
-            ))}
-          </div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={skipOccupiedSlots}
+              onChange={(e) => setSkipOccupiedSlots(e.target.checked)}
+              className="w-3.5 h-3.5 accent-brand cursor-pointer"
+            />
+            <span>Skip occupied slots</span>
+          </label>
         </div>
       ) : (
-        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-700 flex items-start gap-2.5 text-xs text-rose-900 dark:text-rose-100">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-extrabold">No Timetable Lectures Assigned Yet</p>
-            <p className="text-[11px] text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed">
-              Topics can only be assigned on dates where you have a lecture in your timetable (never on Saturdays, Sundays, Government Holidays, or free weekdays). Ask Admin to assign your weekly periods in Timetable first.
-            </p>
-          </div>
+        <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex items-center gap-2 text-xs text-rose-900 dark:text-rose-100">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+          <span className="font-semibold">
+            No timetable lectures assigned yet. Ask Admin to assign weekly timetable periods first.
+          </span>
         </div>
       )}
 
-      {/* Step 2: Upload Syllabus File or Paste Comma-Separated Content */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-            <FileSpreadsheet className="w-4 h-4 text-brand" />
-            <span>Upload Syllabus File (CSV, TXT, MD, PDF, or Image)</span>
+      {/* Syllabus Input */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+            Syllabus Content
           </label>
           <button
             type="button"
@@ -532,17 +550,17 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
               setUploadedFileMime('');
               setAiError(null);
             }}
-            className="text-[11px] font-extrabold text-brand hover:underline cursor-pointer"
+            className="text-[11px] font-bold text-brand hover:underline cursor-pointer"
           >
-            Load Sample CSV Syllabus
+            Load Sample
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          {/* File Drop / Picker */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+          {/* File Picker */}
           <div
             onClick={() => fileInputRef.current?.click()}
-            className="lg:col-span-5 rounded-2xl border-2 border-dashed border-slate-300 dark:border-[#4b5262] hover:border-brand dark:hover:border-brand bg-slate-50/70 dark:bg-[#1a1f28] p-4 flex flex-col items-center justify-center text-center gap-2 cursor-pointer transition-colors"
+            className="lg:col-span-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-[#4b5262] hover:border-brand dark:hover:border-brand bg-slate-50/70 dark:bg-[#1a1f28] p-3.5 flex flex-col items-center justify-center text-center gap-1.5 cursor-pointer transition-colors"
           >
             <input
               ref={fileInputRef}
@@ -551,49 +569,42 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
               onChange={handleFileChange}
               className="hidden"
             />
-            <div className="w-10 h-10 rounded-xl bg-brand/10 text-brand flex items-center justify-center">
-              <Upload className="w-5 h-5" />
+            <div className="w-8 h-8 rounded-lg bg-brand/10 text-brand flex items-center justify-center">
+              <Upload className="w-4 h-4" />
             </div>
-            <div>
-              <p className="text-xs font-extrabold text-slate-900 dark:text-white">
-                {uploadedFileName ? uploadedFileName : 'Click to Upload Syllabus File'}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Supports CSV / TXT / PDF with Units &amp; comma-separated topics
-              </p>
-            </div>
-            {uploadedFileBase64 && (
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
-                Binary file ready for AI extraction
-              </span>
-            )}
+            <p className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-full">
+              {uploadedFileName || 'Upload File'}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {uploadedFileBase64 ? 'File ready' : 'CSV, TXT, PDF, or Image'}
+            </p>
           </div>
 
-          {/* Editable Syllabus Text Preview / Paste Area */}
-          <div className="lg:col-span-7 flex flex-col">
+          {/* Paste Area */}
+          <div className="lg:col-span-8 flex flex-col">
             <textarea
-              rows={5}
+              rows={4}
               value={syllabusText}
               onChange={(e) => {
                 setSyllabusText(e.target.value);
                 setAiError(null);
               }}
-              placeholder={`Paste or review syllabus content (comma-separated topics per unit)...\nExample:\nUnit 1: Introduction, Supervised Learning, Linear Regression, Logistic Regression\nUnit 2: Decision Trees, Random Forests, Support Vector Machines`}
-              className="w-full flex-1 p-3 text-xs font-mono bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand resize-y"
+              placeholder={`Unit 1: Introduction, Linear Regression, Logistic Regression\nUnit 2: Decision Trees, Random Forests, Support Vector Machines`}
+              className="w-full flex-1 p-2.5 text-xs font-mono bg-slate-50 dark:bg-[#1a1f28] border border-slate-200 dark:border-[#4b5262] rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-brand resize-y"
             />
           </div>
         </div>
 
-        {/* Holidays Protection Row + Analyze CTA */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        {/* Holidays Toggle + Generate CTA */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
           <button
             type="button"
             onClick={() => setShowHolidayList((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-brand cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-brand cursor-pointer"
           >
             <CalendarOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
             <span>
-              Weekends (Sat/Sun) &amp; Government Holidays Auto-Excluded ({upcomingGovHolidays.length} upcoming)
+              Weekends &amp; Holidays Excluded ({upcomingGovHolidays.length})
             </span>
           </button>
 
@@ -601,42 +612,42 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
             type="button"
             disabled={isAnalyzing || (!syllabusText.trim() && !uploadedFileBase64)}
             onClick={handleAnalyzeWithAI}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-black shadow-sm cursor-pointer transition-all"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
           >
             {isAnalyzing ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Detecting Topics with AI...</span>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Detecting Topics...</span>
               </>
             ) : (
               <>
-                <Sparkles className="w-4 h-4" />
+                <Calendar className="w-3.5 h-3.5" />
                 <span>Detect Topics &amp; Generate Dates</span>
               </>
             )}
           </button>
         </div>
 
-        {/* Collapsible Government Holidays & Custom Holiday Manager */}
+        {/* Collapsible Holidays Manager */}
         {showHolidayList && (
-          <div className="p-3.5 rounded-2xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+          <div className="p-3 rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-900 dark:text-amber-200">
-                Excluded Government &amp; Campus Holidays
+              <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                Excluded Holidays
               </span>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <input
                   type="date"
                   value={customHolidayDate}
                   onChange={(e) => setCustomHolidayDate(e.target.value)}
-                  className="px-2 py-1 text-[11px] font-bold rounded-lg bg-white dark:bg-[#1a1f28] border border-amber-300 dark:border-amber-700"
+                  className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-white dark:bg-[#1a1f28] border border-amber-300 dark:border-amber-700"
                 />
                 <input
                   type="text"
                   value={customHolidayLabel}
                   onChange={(e) => setCustomHolidayLabel(e.target.value)}
                   placeholder="Holiday name..."
-                  className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-white dark:bg-[#1a1f28] border border-amber-300 dark:border-amber-700 w-36"
+                  className="px-2 py-1 text-[11px] font-medium rounded-lg bg-white dark:bg-[#1a1f28] border border-amber-300 dark:border-amber-700 w-36"
                 />
                 <button
                   type="button"
@@ -645,18 +656,15 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-[11px] font-bold cursor-pointer"
                 >
                   <Plus className="w-3 h-3" />
-                  <span>Add Holiday</span>
+                  <span>Add</span>
                 </button>
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-amber-950 dark:text-amber-100">
               {upcomingGovHolidays.map((h) => (
-                <span
-                  key={h.date}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 dark:bg-[#1a1f28] border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-950 dark:text-amber-100"
-                >
-                  <span className="font-mono">{formatReadableDate(h.date)}</span>
-                  <span>· {h.name}</span>
+                <span key={h.date} className="inline-flex items-center gap-1">
+                  <span className="font-mono font-semibold">{formatReadableDate(h.date)}</span>
+                  <span className="text-amber-800/80 dark:text-amber-200/80">· {h.name}</span>
                 </span>
               ))}
             </div>
@@ -666,30 +674,26 @@ export const SyllabusUploadModal: React.FC<SyllabusUploadModalProps> = ({
 
       {/* Error Alert */}
       {aiError && (
-        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-700 flex items-start gap-2 text-xs font-bold text-rose-900 dark:text-rose-100">
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-700 flex items-start gap-2 text-xs font-semibold text-rose-900 dark:text-rose-100">
           <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
           <span>{aiError}</span>
         </div>
       )}
 
-      {/* Step 3: Auto-Scheduled Preview Table (Topic Name BEFORE Date of Lecture) */}
+      {/* Scheduled Preview Table */}
       {detectedTopics.length > 0 && (
-        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-[#373e4b]">
+        <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-[#373e4b]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-black text-slate-950 dark:text-white flex items-center gap-2">
-                <FileText className="w-4 h-4 text-brand" />
-                <span>
-                  AI-Detected Topics &amp; Auto-Generated Schedule ({scheduleResult.scheduled.length} of{' '}
-                  {detectedTopics.length} scheduled)
-                </span>
-              </h4>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Dates are mapped exclusively to your assigned timetable weekdays ({scheduleResult.activeWeekdays.join(', ') || 'None'}).
+            <h4 className="text-sm font-bold text-slate-950 dark:text-white">
+              Scheduled Topics ({scheduleResult.scheduled.length}/{detectedTopics.length})
+            </h4>
+            {scheduleResult.activeWeekdays.length > 0 && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {scheduleResult.activeWeekdays.join(', ')}
                 {scheduleResult.skippedOccupiedCount > 0 &&
-                  ` Skipped ${scheduleResult.skippedOccupiedCount} already-planned slot(s).`}
-              </p>
-            </div>
+                  ` · ${scheduleResult.skippedOccupiedCount} occupied skipped`}
+              </span>
+            )}
           </div>
 
           {/* Skipped Government Holidays Notice */}

@@ -166,6 +166,7 @@ export interface AdmissionCandidate {
   stage: 'Applied' | 'Reviewing' | 'Interview Scheduled' | 'Offered' | 'Enrolled' | 'Rejected';
   category?: 'General' | 'Merit Scholar' | 'International' | 'Sports Quota';
   appliedDate: string;
+  submittedAt?: string;
   documentsVerified: boolean;
   assignedCounselor?: string;
   source?: 'Manual' | 'Google Form';
@@ -385,6 +386,7 @@ export interface AppNotification {
   desc: string;
   time: string;
   timestamp: number;
+  createdAt?: string;
   read: boolean;
   type?: 'attendance' | 'academic' | 'exam' | 'fee' | 'general' | 'warning' | 'substitute' | 'role_request';
   metadata?: {

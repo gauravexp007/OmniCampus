@@ -29,6 +29,7 @@ import {
   getAdminDisplayName,
 } from '../../lib/adminConfig';
 import { isVerifiedAdminDecision, type RoleDecisionMetadata } from '../../utils/approvalHelpers';
+import { formatRealTimestamp } from '../../utils/timeHelpers';
 import { RequestableUserRole, UserRole } from '../../types';
 import { useERP } from '../../context/ERPContext';
 import { getSketchAvatar } from '../../utils/sketchAvatars';
@@ -90,6 +91,7 @@ async function dispatchSignupApprovalRequest(payload: SignupApprovalPayload) {
   } = payload;
 
   // 1. Always write Admin notification with structured metadata (works reliably on every ruleset)
+  const arrivalMs = Date.parse(nowIso) || Date.now();
   try {
     await setDoc(
       doc(db, 'notifications', `role-req-${uid}`),
@@ -98,8 +100,9 @@ async function dispatchSignupApprovalRequest(payload: SignupApprovalPayload) {
         recipientRole: 'Admin',
         title: `New ${requestedRole} Account Request`,
         desc: `${name} (${email}) requested ${requestedRole} access in ${department || 'Campus'}${sourceLabel ? ` (${sourceLabel})` : ''}.`,
-        time: 'Just now',
-        timestamp: Date.now(),
+        time: formatRealTimestamp(arrivalMs),
+        timestamp: arrivalMs,
+        createdAt: nowIso,
         read: false,
         type: 'role_request',
         createdByUid: uid,
@@ -150,20 +153,30 @@ async function dispatchSignupApprovalRequest(payload: SignupApprovalPayload) {
 interface AuthModalProps {
   initialMode?: 'signin' | 'signup';
   pendingAttendanceScan?: boolean;
+  initialEmail?: string;
+  initialRole?: RequestableUserRole;
+  initialOpenResetModal?: boolean;
+  fromApprovalEmail?: boolean;
   onSuccess?: () => void;
 }
 
 export const AuthScreen: React.FC<AuthModalProps> = ({
   initialMode = 'signin',
   pendingAttendanceScan = false,
+  initialEmail,
+  initialRole,
+  initialOpenResetModal = false,
+  fromApprovalEmail = false,
   onSuccess,
 }) => {
   const { isDarkMode, toggleDarkMode } = useERP();
-  const [isSignUp, setIsSignUp] = useState(initialMode === 'signup');
+  const [isSignUp, setIsSignUp] = useState(fromApprovalEmail ? false : initialMode === 'signup');
   const [activeScene, setActiveScene] = useState<AnimationScene>('robot');
   const [focusedField, setFocusedField] = useState<'email' | 'password' | 'name' | 'general' | null>(null);
 
-  const [email, setEmail] = useState(() => safeStorageGet('omnicampus_remember_email') || '');
+  const [email, setEmail] = useState(
+    () => (initialEmail && initialEmail.trim()) || safeStorageGet('omnicampus_remember_email') || ''
+  );
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -171,28 +184,43 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
   // Sign up fields
   const [fullName, setFullName] = useState('');
   const [department, setDepartment] = useState('Computer Science & Engineering');
-  const [role, setRole] = useState<UserRole>('Student');
+  const [role, setRole] = useState<UserRole>(initialRole || 'Student');
 
   const [error, setError] = useState<string | null>(null);
   const [socialNotice, setSocialNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const [isResetModalOpen, setIsResetModalOpen] = useState(Boolean(initialOpenResetModal));
   const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetToken, setResetToken] = useState('');
+  const [resetOobCode, setResetOobCode] = useState('');
 
   const pageContainerRef = useRef<HTMLDivElement>(null);
   const googleSignInInFlightRef = useRef(false);
+
+  // Apply pre-filled approval email / role / reset modal trigger when opened from an approval email
+  useEffect(() => {
+    if (initialEmail && initialEmail.trim()) {
+      setEmail(initialEmail.trim());
+      setIsSignUp(false);
+    }
+    if (initialRole) {
+      setRole(initialRole);
+    }
+    if (initialOpenResetModal) {
+      setIsSignUp(false);
+      setIsResetModalOpen(true);
+    }
+  }, [initialEmail, initialRole, initialOpenResetModal]);
 
   // Check if user landed from legitimate password reset link
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('mode') === 'resetPassword') {
-        const linkEmail = params.get('email') || '';
-        const linkToken = params.get('token') || '';
-        setResetEmail(linkEmail);
-        setResetToken(linkToken);
+        setResetEmail(params.get('email') || '');
+        setResetToken(params.get('token') || '');
+        setResetOobCode(params.get('oobCode') || '');
         setIsResettingPassword(true);
       }
     }
@@ -202,9 +230,16 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
     return (
       <SetNewPasswordScreen
         email={resetEmail}
+        oobCode={resetOobCode}
         token={resetToken}
-        onComplete={() => {
+        onComplete={(updatedEmail) => {
           setIsResettingPassword(false);
+          if (updatedEmail) {
+            setEmail(updatedEmail);
+            setPassword('');
+            setError(null);
+            setSocialNotice('New password saved. Sign in below with your new password.');
+          }
           if (typeof window !== 'undefined') {
             const cleanUrl = window.location.origin + window.location.pathname;
             window.history.replaceState({}, document.title, cleanUrl);
@@ -444,7 +479,7 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
               city: matchedAdmission.city || '',
               avatar: getSketchAvatar('Student'),
               campus: 'Main Tech Campus',
-              mustChangePassword: true,
+              mustChangePassword: false,
               registrationSource: 'Google Form',
               admissionId: matchedAdmission.id,
               createdAt: nowIso,
@@ -1031,7 +1066,7 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
       ref={pageContainerRef}
       id="auth-page-container"
       className={cn(
-        'w-full h-screen min-h-screen relative overflow-x-hidden overflow-y-auto transition-colors duration-700 selection:bg-blue-500 selection:text-white',
+        'w-full h-[100dvh] min-h-[100dvh] relative overflow-x-hidden overflow-y-auto overscroll-contain transition-colors duration-700 selection:bg-blue-500 selection:text-white',
         isDarkMode
           ? 'bg-gradient-to-br from-[#111317] via-[#1a1e25] to-[#2b313d] text-white'
           : 'bg-gradient-to-br from-[#f8fafc] via-[#edf2f8] to-[#dbe4ef] text-slate-900'
@@ -1197,6 +1232,24 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
                 <span>
                   <strong>Attendance QR detected.</strong> Sign in to your OmniCampus ERP student
                   account and you will be moved straight to the Mark Present screen.
+                </span>
+              </div>
+            )}
+
+            {fromApprovalEmail && !pendingAttendanceScan && (
+              <div className="mb-3 p-2.5 lg:p-3 rounded-xl lg:rounded-2xl bg-indigo-500/15 backdrop-blur-md border border-indigo-400/35 flex items-start gap-2 text-indigo-900 dark:text-indigo-200 text-xs">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-300" />
+                <span>
+                  <strong>Account Approved!</strong> Sign in with the password sent to your email,
+                  or click{' '}
+                  <button
+                    type="button"
+                    onClick={() => setIsResetModalOpen(true)}
+                    className="underline font-bold cursor-pointer"
+                  >
+                    Generate New Password
+                  </button>{' '}
+                  to set a fresh password right now.
                 </span>
               </div>
             )}
@@ -1443,7 +1496,7 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
                       isDarkMode ? 'text-cyan-400 hover:text-cyan-300' : 'text-[#2563eb] hover:text-[#1d4ed8]'
                     )}
                   >
-                    Forgot Password?
+                    Forgot / Generate Password?
                   </button>
                 </div>
               )}
@@ -1577,16 +1630,17 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
       </div>
       </div>
 
-      {/* Formal University Password Reset Modal */}
+      {/* Password Reset Modal (Reset via Email or Direct Reset) */}
       <FormalPasswordResetModal
         isOpen={isResetModalOpen}
         onClose={() => setIsResetModalOpen(false)}
         defaultEmail={email}
-        onSelectResetToken={(targetEmail, token) => {
+        onPasswordUpdated={(savedEmail) => {
+          setEmail(savedEmail);
+          setPassword('');
+          setError(null);
+          setSocialNotice('New password saved. Sign in below with your new password.');
           setIsResetModalOpen(false);
-          setResetEmail(targetEmail);
-          setResetToken(token);
-          setIsResettingPassword(true);
         }}
       />
     </div>

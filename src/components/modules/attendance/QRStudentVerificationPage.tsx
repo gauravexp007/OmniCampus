@@ -470,7 +470,7 @@ export const QRStudentVerificationPage: React.FC<QRStudentVerificationPageProps>
   };
 
   return (
-    <div className="min-h-screen w-full bg-slate-50 dark:bg-[#111419] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
+    <div className="min-h-[100dvh] w-full bg-slate-50 dark:bg-[#111419] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
       <motion.div
         initial={{ opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}

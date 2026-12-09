@@ -297,7 +297,7 @@ export const MonthlyAttendanceDonutChart: React.FC<MonthlyAttendanceDonutChartPr
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.95, y: -4 }}
                     transition={{ duration: 0.16 }}
-                    className="absolute right-0 mt-2 z-40 w-[310px] sm:w-[360px] bg-white dark:bg-[#435055] rounded-2xl border border-slate-200 dark:border-[#55666d] shadow-2xl p-3.5 space-y-2.5 text-slate-900 dark:text-white"
+                    className="fixed inset-x-3 top-24 sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 z-40 w-auto sm:w-[360px] max-h-[75dvh] overflow-y-auto overscroll-contain bg-white dark:bg-[#435055] rounded-2xl border border-slate-200 dark:border-[#55666d] shadow-2xl p-3.5 space-y-2.5 text-slate-900 dark:text-white"
                   >
                     <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#55666d]">
                       <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-[#a3f7bf]">

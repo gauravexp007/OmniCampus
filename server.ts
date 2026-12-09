@@ -1525,12 +1525,13 @@ async function startServer() {
         'You are an academic curriculum parser for a university ERP Lecture Plan system.',
         'Your task is to analyze an uploaded course syllabus (which may contain Units/Modules and comma-separated values or CSV rows of topics) and extract an ordered list of individual lecture topics.',
         'Rules:',
-        '1. Detect every Unit / Module heading (e.g., "Unit 1", "Unit 1: Introduction", "Module II") and attach a clean, concise unit label to each topic belonging to that unit.',
-        '2. Split all comma-separated values (CSV), semicolon-separated phrases, or bullet items into distinct, well-formatted individual lecture topics.',
-        '3. Ignore CSV column headers (like "Unit, Topics"), metadata headers (credits, textbooks, reference books, course outcomes), or empty items.',
-        '4. Preserve the exact academic sequence from Unit 1 through the final unit.',
-        '5. Clean up extra punctuation, numbering artifacts, and whitespace so every topicName is concise, clear, and ready for a faculty lecture plan table.',
-        '6. Return ONLY valid JSON matching the requested schema.',
+        '1. Detect every Unit / Module heading (e.g., "Unit 1", "Module 2") and start adding topics from everything that comes after the ":" colon.',
+        '2. If a unit name is NOT explicitly given before the ":" colon (for example "Unit 1: Topic A, Topic B, Topic C"), use ONLY the unit number as the unit label (e.g., "Unit 1") and include "Topic A" as the first topic.',
+        '3. Split all comma-separated values (CSV), semicolon-separated phrases, or bullet items into distinct, well-formatted individual lecture topics while keeping parenthesized examples intact.',
+        '4. Ignore CSV column headers (like "Unit, Topics"), metadata headers (credits, textbooks, reference books, course outcomes), or empty items.',
+        '5. Preserve the exact academic sequence from Unit 1 through the final unit.',
+        '6. Clean up extra punctuation, numbering artifacts, and whitespace so every topicName is concise, clear, and ready for a faculty lecture plan table.',
+        '7. Return ONLY valid JSON matching the requested schema.',
       ].join('\n');
 
       const contextLines = [
@@ -1563,45 +1564,63 @@ async function startServer() {
       }
       parts.push({ text: userPrompt });
 
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts },
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                detectedSubject: {
-                  type: Type.STRING,
-                  description: 'Course/subject title detected from the syllabus if present, otherwise empty string.',
-                },
-                topics: {
-                  type: Type.ARRAY,
-                  description: 'Ordered list of lecture topics extracted from the syllabus.',
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      unit: {
-                        type: Type.STRING,
-                        description: 'Unit or module label, e.g. "Unit 1: Neural Networks" or "Unit 1".',
+      const generateSyllabusWithModel = (model: string) =>
+        callGeminiWithRetry(() =>
+          ai.models.generateContent({
+            model,
+            contents: { parts },
+            config: {
+              systemInstruction,
+              ...(model === 'gemini-4-hydrogen'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  detectedSubject: {
+                    type: Type.STRING,
+                    description: 'Course/subject title detected from the syllabus if present, otherwise empty string.',
+                  },
+                  topics: {
+                    type: Type.ARRAY,
+                    description: 'Ordered list of lecture topics extracted from the syllabus.',
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        unit: {
+                          type: Type.STRING,
+                          description: 'Unit or module label, e.g. "Unit 1: Neural Networks" or "Unit 1".',
+                        },
+                        topicName: {
+                          type: Type.STRING,
+                          description: 'Clean individual lecture topic name.',
+                        },
                       },
-                      topicName: {
-                        type: Type.STRING,
-                        description: 'Clean individual lecture topic name.',
-                      },
+                      required: ['unit', 'topicName'],
                     },
-                    required: ['unit', 'topicName'],
                   },
                 },
+                required: ['topics'],
               },
-              required: ['topics'],
             },
-          },
-        })
-      );
+          })
+        );
+
+      let response;
+      try {
+        response = await generateSyllabusWithModel('gemini-4-hydrogen');
+      } catch (primaryErr: unknown) {
+        const primaryStatus = (primaryErr as { status?: number })?.status;
+        if (primaryStatus === 503 || primaryStatus === 429 || primaryStatus === 500) {
+          console.warn(
+            `[Syllabus Parse] Primary model returned ${primaryStatus}; retrying with gemini-3.1-flash-lite.`
+          );
+          response = await generateSyllabusWithModel('gemini-3.1-flash-lite');
+        } else {
+          throw primaryErr;
+        }
+      }
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -1635,7 +1654,15 @@ async function startServer() {
     } catch (err: unknown) {
       const errorObj = err as { status?: number; message?: string };
       const status = typeof errorObj?.status === 'number' ? errorObj.status : 500;
-      const message = errorObj?.message || 'Failed to analyze syllabus with AI model.';
+      let message = errorObj?.message || 'Failed to analyze syllabus with AI model.';
+      if (message.startsWith('{')) {
+        try {
+          const parsedErr = JSON.parse(message) as { error?: { message?: string }; message?: string };
+          message = parsedErr?.error?.message || parsedErr?.message || message;
+        } catch {
+          // Keep original error text
+        }
+      }
       console.error('[Syllabus Parse API Error]:', err);
       res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
     }

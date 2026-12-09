@@ -176,7 +176,7 @@ All added records are saved permanently to your Cloud Firestore database.`;
             initial="initial"
             animate="animate"
             exit="exit"
-            className="w-full max-w-lg bg-white h-full shadow-2xl flex flex-col border-l border-slate-200"
+            className="w-full max-w-lg bg-white dark:bg-[#1e242b] h-[100dvh] shadow-2xl flex flex-col border-l border-slate-200 dark:border-[#3d4752]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -206,13 +206,13 @@ All added records are saved permanently to your Cloud Firestore database.`;
             </div>
 
             {/* Priority Campus Action Items */}
-            <div className="p-3 bg-slate-50 border-b border-slate-200">
+            <div className="p-3 bg-slate-50 dark:bg-[#252c35] border-b border-slate-200 dark:border-[#3d4752]">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   Campus Administrative Notices
                 </span>
-                <span className="text-[10px] font-semibold text-slate-500">
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                   {dynamicInsights.length > 0 ? `${dynamicInsights.length} Pending Tasks` : 'All Clear'}
                 </span>
               </div>
@@ -221,24 +221,24 @@ All added records are saved permanently to your Cloud Firestore database.`;
                   dynamicInsights.slice(0, 2).map((ins) => (
                     <div
                       key={ins.id}
-                      className="btn-press hover-lift p-2.5 rounded-xl bg-white border border-slate-200 shadow-xs flex items-start justify-between gap-2 hover:border-brand transition-all cursor-pointer"
+                      className="btn-press hover-lift p-2.5 rounded-xl bg-white dark:bg-[#1e242b] border border-slate-200 dark:border-[#3d4752] shadow-xs flex items-start justify-between gap-2 hover:border-brand transition-all cursor-pointer"
                       onClick={() => handleSendMessage(`Analyze ${ins.title}`)}
                     >
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-800 truncate">{ins.title}</p>
-                        <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">{ins.description}</p>
+                        <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{ins.title}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">{ins.description}</p>
                       </div>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-700/50 shrink-0">
                         Impact: {ins.impactScore}%
                       </span>
                     </div>
                   ))
                 ) : (
-                  <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-center">
-                    <p className="text-xs font-medium text-slate-600">
+                  <div className="p-2.5 rounded-xl bg-white dark:bg-[#1e242b] border border-slate-200 dark:border-[#3d4752] text-center">
+                    <p className="text-xs font-medium text-slate-600 dark:text-slate-200">
                       Institutional datastore synced. No urgent alerts found.
                     </p>
-                    <p className="text-[10px] text-slate-400 mt-0.5">
+                    <p className="text-[10px] text-slate-400 dark:text-slate-400 mt-0.5">
                       Telemetry updates automatically as faculty & admin add records.
                     </p>
                   </div>
@@ -247,7 +247,7 @@ All added records are saved permanently to your Cloud Firestore database.`;
             </div>
 
         {/* Chat Message Stream */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/50">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-4 space-y-4 bg-slate-50/50 dark:bg-[#181d23]">
           {messages.map((m) => (
             <div
               key={m.id}
@@ -312,7 +312,7 @@ All added records are saved permanently to your Cloud Firestore database.`;
         </div>
 
         {/* Input Bar */}
-        <div className="p-3 bg-white border-t border-slate-200">
+        <div className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white dark:bg-[#1e242b] border-t border-slate-200 dark:border-[#3d4752]">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -326,14 +326,14 @@ All added records are saved permanently to your Cloud Firestore database.`;
               placeholder="Ask Omni Intelligence anything about campus operations..."
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              className="flex-1 px-3.5 py-2.5 text-xs md:text-sm bg-slate-100/90 rounded-xl border border-slate-200 focus:outline-hidden focus:border-brand focus:bg-white text-slate-900 placeholder:text-slate-400"
+              className="flex-1 min-w-0 px-3.5 py-2.5 text-xs md:text-sm bg-slate-100/90 dark:bg-[#2a323c] rounded-xl border border-slate-200 dark:border-[#3d4752] focus:outline-hidden focus:border-brand focus:bg-white dark:focus:bg-[#252c35] text-slate-900 dark:text-white placeholder:text-slate-400"
             />
             <button
               id="ai-assistant-send-button"
               type="submit"
               disabled={!inputText.trim()}
               aria-label="Send message to AI Assistant"
-              className="btn-press p-2.5 rounded-xl bg-brand hover:brightness-105 disabled:opacity-40 text-white transition-all shadow-xs"
+              className="btn-press p-2.5 rounded-xl bg-brand hover:brightness-105 disabled:opacity-40 text-white transition-all shadow-xs shrink-0"
             >
               <Send className="w-4 h-4" />
             </button>

@@ -21,7 +21,8 @@ import { useERP } from '../../context/ERPContext';
 import { AdmissionCandidate } from '../../types';
 import { RightSideModal } from '../common/RightSideModal';
 import { AdmissionQRFormPanel } from './AdmissionQRFormPanel';
-import { getGoogleFormsAccessToken } from '../../services/googleFormsService';
+import { getGoogleFormsAccessToken, signInGoogleForms } from '../../services/googleFormsService';
+import { isApprovingCandidateEmailValid } from '../../utils/admissionHelpers';
 
 export const AdmissionsModule: React.FC = () => {
   const {
@@ -31,6 +32,7 @@ export const AdmissionsModule: React.FC = () => {
     deleteAdmission,
     onboardAndEmailRegisteredStudent,
     role,
+    currentUser,
   } = useERP();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStage, setSelectedStage] = useState('All');
@@ -39,6 +41,9 @@ export const AdmissionsModule: React.FC = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [showQrPanel, setShowQrPanel] = useState(true);
   const [confirmEmailCandidate, setConfirmEmailCandidate] = useState<AdmissionCandidate | null>(null);
+  const [confirmDeleteCandidate, setConfirmDeleteCandidate] = useState<AdmissionCandidate | null>(
+    null
+  );
   const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
   const [emailBanner, setEmailBanner] = useState<{
     type: 'success' | 'error';
@@ -71,14 +76,14 @@ export const AdmissionsModule: React.FC = () => {
   const googleFormCount = admissions.filter((c) => c.source === 'Google Form').length;
 
   const filteredCandidates = admissions.filter((c) => {
-    const q = searchQuery.toLowerCase();
+    const q = (searchQuery || '').toLowerCase();
     const matchesQuery =
-      c.candidateName.toLowerCase().includes(q) ||
-      c.applicationNo.toLowerCase().includes(q) ||
-      c.programApplied.toLowerCase().includes(q) ||
-      (c.email || '').toLowerCase().includes(q) ||
-      (c.city || '').toLowerCase().includes(q) ||
-      (c.phone || '').toLowerCase().includes(q);
+      String(c.candidateName || '').toLowerCase().includes(q) ||
+      String(c.applicationNo || '').toLowerCase().includes(q) ||
+      String(c.programApplied || '').toLowerCase().includes(q) ||
+      String(c.email || '').toLowerCase().includes(q) ||
+      String(c.city || '').toLowerCase().includes(q) ||
+      String(c.phone || '').toLowerCase().includes(q);
     const matchesStage = selectedStage === 'All' || c.stage === selectedStage;
     const candidateSource = c.source === 'Google Form' ? 'Google Form' : 'Manual';
     const matchesSource = selectedSource === 'All' || candidateSource === selectedSource;
@@ -125,14 +130,18 @@ export const AdmissionsModule: React.FC = () => {
     setEmailBanner(null);
     setSendingEmailId(candidate.id);
     try {
-      const token = getGoogleFormsAccessToken() || undefined;
+      let token = getGoogleFormsAccessToken() || undefined;
+      if (!token) {
+        const authRes = await signInGoogleForms(currentUser?.email || undefined);
+        token = authRes.accessToken;
+      }
       const result = await onboardAndEmailRegisteredStudent(candidate, token);
       if (result.ok && result.emailSent) {
         setEmailBanner({
           type: 'success',
           text: result.alreadyExisted
-            ? `Confirmation email sent to ${candidate.email} (existing student account linked).`
-            : `Student profile created and registration login email sent to ${candidate.email}.`,
+            ? `Approved and sent login portal confirmation email to ${candidate.email} (existing student account linked).`
+            : `Approved ${candidate.candidateName}, created student account, and emailed login password & ERP portal URL to ${candidate.email}.`,
         });
       } else {
         setEmailBanner({
@@ -210,6 +219,7 @@ export const AdmissionsModule: React.FC = () => {
           onFetchedStudents={(fetched) => {
             if (fetched.length > 0) {
               setSelectedSource('Google Form');
+              setSelectedStage('Applied');
             }
           }}
         />
@@ -383,26 +393,29 @@ export const AdmissionsModule: React.FC = () => {
                     {role === 'Admin' && (
                       <td className="px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-1">
-                          {cand.email &&
-                            cand.email.includes('@') &&
-                            cand.email.trim().toLowerCase() !== 'not-provided@email.com' &&
+                          {isApprovingCandidateEmailValid(cand.email) &&
                             cand.registrationEmailStatus !== 'Sent' && (
                               <button
                                 type="button"
                                 disabled={sendingEmailId === cand.id}
                                 onClick={() => setConfirmEmailCandidate(cand)}
-                                className="p-1 rounded text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold disabled:opacity-50 cursor-pointer transition-colors"
                                 title={
                                   cand.registrationEmailStatus === 'Failed'
-                                    ? 'Retry Sending Student Login Email'
-                                    : 'Create Student Profile & Send Login Email'
+                                    ? 'Retry Approving & Sending Student Login Email'
+                                    : 'Approve Student & Send Login Email'
                                 }
                               >
                                 {sendingEmailId === cand.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
-                                  <Send className="w-3.5 h-3.5" />
+                                  <Send className="w-3 h-3" />
                                 )}
+                                <span>
+                                  {cand.registrationEmailStatus === 'Failed'
+                                    ? 'Retry Mail'
+                                    : 'Approve & Mail'}
+                                </span>
                               </button>
                             )}
                           <button
@@ -413,7 +426,7 @@ export const AdmissionsModule: React.FC = () => {
                             <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => deleteAdmission(cand.id)}
+                            onClick={() => setConfirmDeleteCandidate(cand)}
                             className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="Delete Applicant"
                           >
@@ -748,9 +761,7 @@ export const AdmissionsModule: React.FC = () => {
 
             <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
               {role === 'Admin' &&
-              selectedCandidate.email &&
-              selectedCandidate.email.includes('@') &&
-              selectedCandidate.email.trim().toLowerCase() !== 'not-provided@email.com' &&
+              isApprovingCandidateEmailValid(selectedCandidate.email) &&
               selectedCandidate.registrationEmailStatus !== 'Sent' ? (
                 <button
                   type="button"
@@ -848,6 +859,60 @@ export const AdmissionsModule: React.FC = () => {
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Confirm & Send Mail</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal before deleting an Admission Approval record */}
+      {confirmDeleteCandidate && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Delete Admission Approval?</h4>
+                <p className="text-xs text-slate-500 mt-1">
+                  This permanently deletes <strong>{confirmDeleteCandidate.candidateName}</strong> (
+                  {confirmDeleteCandidate.email || 'No email'}) and any linked student records from
+                  the database. They will not reappear when fetching admissions again.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCandidate(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCandidate(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmDeleteCandidate;
+                  setConfirmDeleteCandidate(null);
+                  if (selectedCandidateId === target.id) {
+                    setSelectedCandidateId(null);
+                  }
+                  await deleteAdmission(target.id);
+                  setEmailBanner({
+                    type: 'success',
+                    text: `Permanently deleted ${target.candidateName} from the database. This entry will not appear again on fetch.`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirm Delete</span>
               </button>
             </div>
           </div>

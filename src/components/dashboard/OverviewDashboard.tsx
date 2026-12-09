@@ -325,21 +325,21 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         title: "Today's Faculty Attendance",
         value: todayFacultyStats.total,
         customMetric: (
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="inline-flex items-baseline gap-1.5">
-              <span className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 tracking-tight tabular-nums">
+          <div className="flex items-center gap-1.5 sm:gap-3 flex-wrap">
+            <div className="inline-flex items-baseline gap-1 sm:gap-1.5">
+              <span className="text-base sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 tracking-tight tabular-nums">
                 {todayFacultyStats.present}
               </span>
-              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+              <span className="text-[10px] sm:text-xs font-bold text-emerald-700 dark:text-emerald-300">
                 Present
               </span>
             </div>
-            <span className="text-slate-300 dark:text-slate-600 font-bold">/</span>
-            <div className="inline-flex items-baseline gap-1.5">
-              <span className="text-2xl sm:text-3xl font-black text-rose-600 dark:text-rose-400 tracking-tight tabular-nums">
+            <span className="text-slate-300 dark:text-slate-600 font-bold text-xs sm:text-base">/</span>
+            <div className="inline-flex items-baseline gap-1 sm:gap-1.5">
+              <span className="text-base sm:text-3xl font-black text-rose-600 dark:text-rose-400 tracking-tight tabular-nums">
                 {todayFacultyStats.absent}
               </span>
-              <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
+              <span className="text-[10px] sm:text-xs font-bold text-rose-700 dark:text-rose-300">
                 Absent
               </span>
             </div>
@@ -583,33 +583,33 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   }, [blockOrder, rawStatBlocks]);
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-200">
+    <div className="space-y-3 sm:space-y-6 animate-in fade-in duration-200">
       {/* =====================================================================
-          CLEAN EXECUTIVE HEADER (Reduced text, clean badges & controls)
+          CLEAN EXECUTIVE HEADER (Compact mobile layout + crisp desktop layout)
           ===================================================================== */}
       <div
         className={cn(
-          'relative theme-header-banner rounded-3xl p-5 sm:p-6 shadow-xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3.5 sm:gap-4 overflow-visible transition-all',
+          'relative theme-header-banner rounded-2xl sm:rounded-3xl p-3 sm:p-6 shadow-xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 sm:gap-4 overflow-visible transition-all',
           isCustomizationMenuOpen ? 'z-50' : 'z-20'
         )}
       >
-        <div className="space-y-1 min-w-0 relative z-10">
-          <h2 className="text-xl md:text-2xl font-bold text-slate-950 dark:text-white tracking-tight break-words">
+        <div className="space-y-0.5 sm:space-y-1 min-w-0 relative z-10">
+          <h2 className="text-base sm:text-xl md:text-2xl font-bold text-slate-950 dark:text-white tracking-tight break-words leading-snug">
             Welcome back, {currentUser.name}
           </h2>
-          <p className="text-xs text-brand-dark/80 dark:text-[#a3f7bf] font-medium">
+          <p className="text-[11px] sm:text-xs text-brand-dark/80 dark:text-[#a3f7bf] font-medium">
             Academic Year 2026–2027 &bull; Semester Term 8
           </p>
         </div>
 
-        {/* Action Controls - Flows into clean row layers when screen size shifts without overflowing */}
-        <div className="flex flex-wrap items-center xl:justify-end gap-2 min-w-0 max-w-full relative z-20">
+        {/* Action Controls - Compact mobile chips, standard desktop buttons */}
+        <div className="flex flex-wrap items-center xl:justify-end gap-1.5 sm:gap-2 min-w-0 max-w-full relative z-20">
           {role !== 'Faculty' && (
             <button
               type="button"
               id="dashboard-lecture-plan-btn"
               onClick={() => onNavigate('lectureplan')}
-              className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer"
+              className="theme-btn-soft flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer"
               title="Open Lecture Plan"
             >
               <ClipboardList className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
@@ -627,7 +627,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               type="button"
               id="dashboard-admission-qr-btn"
               onClick={() => setIsAdmissionQrOpen(true)}
-              className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer"
+              className="theme-btn-soft flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer"
               title="Student Registration Google Form QR Code"
             >
               <QrCode className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
@@ -637,7 +637,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
           <button
             onClick={() => onNavigate('documents')}
-            className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
+            className="theme-btn-soft flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
             title="Document Vault"
           >
             <HardDrive className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
@@ -646,7 +646,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
           <button
             onClick={onOpenAiCopilot}
-            className="theme-btn-soft flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
+            className="theme-btn-soft flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
             title="Campus Operations & Help Desk"
           >
             <HelpCircle className="w-3.5 h-3.5 shrink-0 text-brand dark:text-[#a3f7bf]" />
@@ -1244,10 +1244,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             2. Directly below the blocks: Timetable Section (Image 2), ending till Quick Access
           - Right (5 cols): Quick Access full width right to these
           ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 lg:gap-6 items-stretch">
         {/* LEFT COLUMN: 4 RECTANGLE BLOCKS + TIMETABLE SECTION */}
-        <div className="lg:col-span-7 xl:col-span-7 flex flex-col gap-4 relative">
-          {/* FIRST FOUR BLOCKS (TWO UP, TWO DOWN) */}
+        <div className="lg:col-span-7 xl:col-span-7 flex flex-col gap-3 sm:gap-4 relative">
+          {/* FIRST FOUR BLOCKS (COMPACT 2x2 GRID ON MOBILE & DESKTOP) */}
           {role === 'Faculty' || role === 'Director' ? (
             <FacultyDashboardBlocks
               blockOrder={blockOrder}
@@ -1264,7 +1264,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               onNavigate={onNavigate}
             />
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 relative z-10">
+            <div className="grid grid-cols-2 gap-2 sm:gap-3.5 relative z-10">
               {orderedStatBlocks.map((block, idx) => {
                 const Icon = block.icon;
                 const isBeingDragged = draggedBlockId === block.id;
@@ -1308,14 +1308,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.98 }}
                     className={cn(
-                      'relative overflow-hidden theme-dashboard-block backdrop-blur-xs rounded-2xl p-4 sm:p-4.5',
-                      'shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer group flex flex-col justify-between min-h-[120px] sm:min-h-[126px]',
+                      'relative overflow-hidden theme-dashboard-block backdrop-blur-xs rounded-xl sm:rounded-2xl p-2.5 sm:p-4.5',
+                      'shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer group flex flex-col justify-between min-h-[88px] sm:min-h-[126px]',
                       isBeingDragged && 'opacity-40 ring-2 ring-brand scale-95',
                       isDragOver && 'ring-2 ring-brand border-brand bg-brand/5 dark:bg-brand/10'
                     )}
                   >
                     {/* Drag Grip Indicator */}
-                    <div className="absolute top-2 right-2 z-20 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                    <div className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 z-20 hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
                       <span
                         className="p-1 rounded-lg bg-brand-light/90 dark:bg-[#354146] text-brand-dark dark:text-slate-300 hover:text-brand cursor-grab active:cursor-grabbing shadow-xs"
                         title="Hold and drag to change position"
@@ -1326,26 +1326,26 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     </div>
 
                     {/* Top Row: Theme-tinted title */}
-                    <div className="flex items-start justify-between gap-2.5 relative z-10">
-                      <span className="text-sm sm:text-base font-medium text-brand-dark/85 dark:text-[#a3f7bf] tracking-tight leading-snug">
+                    <div className="flex items-start justify-between gap-1.5 sm:gap-2.5 relative z-10 min-w-0">
+                      <span className="text-[11px] sm:text-base font-semibold sm:font-medium text-brand-dark/85 dark:text-[#a3f7bf] tracking-tight leading-tight line-clamp-2">
                         {block.title}
                       </span>
                       <div
                         className={cn(
-                          'w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 shadow-2xs',
+                          'w-7 h-7 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 shadow-2xs',
                           block.iconColor
                         )}
                       >
-                        <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                        <Icon className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
                       </div>
                     </div>
 
                     {/* Middle: Bold Metric */}
-                    <div className="my-1 relative z-10">
+                    <div className="my-1 relative z-10 min-w-0">
                       {block.customMetric ? (
                         block.customMetric
                       ) : (
-                        <p className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight tabular-nums">
+                        <p className="text-lg sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight tabular-nums truncate">
                           <AnimatedCounter
                             value={block.value}
                             prefix={block.prefix}
@@ -1357,11 +1357,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     </div>
 
                     {/* Bottom: Divider line + Label */}
-                    <div className="flex items-center justify-between text-xs text-brand-dark/75 dark:text-[#a3f7bf] pt-1.5 border-t border-brand/20 dark:border-[#55666d] relative z-10">
-                      <span className="font-medium text-brand-dark/75 dark:text-[#a3f7bf] text-[11px] sm:text-xs">
+                    <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs text-brand-dark/75 dark:text-[#a3f7bf] pt-1 sm:pt-1.5 border-t border-brand/20 dark:border-[#55666d] relative z-10 min-w-0">
+                      <span className="font-medium text-brand-dark/75 dark:text-[#a3f7bf] text-[9.5px] sm:text-xs truncate">
                         {block.tag}
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-brand/70 dark:text-[#a3f7bf] group-hover:text-brand-dark dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
+                      <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-brand/70 dark:text-[#a3f7bf] group-hover:text-brand-dark dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
                     </div>
                   </motion.div>
                 );
@@ -1370,25 +1370,25 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           )}
 
           {/* TIMETABLE SECTION - Placed directly below the 4 blocks, ends till Quick Access */}
-          <div className="theme-section-card rounded-3xl p-4.5 sm:p-5 shadow-xs flex flex-col justify-between space-y-3.5 flex-1 relative z-10 overflow-hidden">
+          <div className="theme-section-card rounded-2xl sm:rounded-3xl p-3 sm:p-5 shadow-xs flex flex-col justify-between space-y-2.5 sm:space-y-3.5 flex-1 relative z-10 overflow-hidden">
             <div className="relative z-10">
-              <div className="flex items-center justify-between border-b border-brand/15 dark:border-[#55666d] pb-3 mb-3.5">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-2xl bg-brand-light dark:bg-[#29a19c]/25 text-brand dark:text-[#a3f7bf] border border-brand/25 flex items-center justify-center shadow-2xs font-bold shrink-0">
-                    <CalendarDays className="w-4 h-4 sm:w-5 sm:h-5" />
+              <div className="flex items-center justify-between gap-2 border-b border-brand/15 dark:border-[#55666d] pb-2 sm:pb-3 mb-2.5 sm:mb-3.5">
+                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+                  <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl sm:rounded-2xl bg-brand-light dark:bg-[#29a19c]/25 text-brand dark:text-[#a3f7bf] border border-brand/25 flex items-center justify-center shadow-2xs font-bold shrink-0">
+                    <CalendarDays className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
                   </div>
-                  <div>
-                    <h3 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white">
+                  <div className="min-w-0">
+                    <h3 className="text-xs sm:text-base font-bold text-slate-950 dark:text-white truncate">
                       Class Schedule & Timetable
                     </h3>
                   </div>
                 </div>
                 <button
                   onClick={() => onNavigate('timetable')}
-                  className="px-3.5 py-1.5 rounded-full bg-brand hover:bg-brand-hover text-white text-xs font-black flex items-center gap-1 cursor-pointer transition-colors border border-brand/30 shadow-2xs"
+                  className="px-2.5 py-1 sm:px-3.5 sm:py-1.5 rounded-full bg-brand hover:bg-brand-hover text-white text-[10.5px] sm:text-xs font-black flex items-center gap-0.5 sm:gap-1 cursor-pointer transition-colors border border-brand/30 shadow-2xs shrink-0"
                 >
-                  <span className="text-white font-black">Full Timetable</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-white" />
+                  <span className="text-white font-black">Timetable</span>
+                  <ChevronRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white" />
                 </button>
               </div>
 

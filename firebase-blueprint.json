@@ -288,6 +288,21 @@
       },
       "required": ["id", "formId", "title", "responderUri", "editUri", "createdAt", "updatedAt"]
     },
+    "DeletedAdmissionRecord": {
+      "title": "DeletedAdmissionRecord",
+      "description": "Permanent tombstone record for an Admin-deleted admission approval so previously deleted students never reappear when fetching Google Form responses",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "admissionId": { "type": "string", "maxLength": 128 },
+        "googleFormResponseId": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 160 },
+        "candidateName": { "type": "string", "maxLength": 150 },
+        "deletedBy": { "type": "string", "maxLength": 160 },
+        "deletedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "deletedAt"]
+    },
     "DocumentRecord": {
       "title": "DocumentRecord",
       "description": "Official institutional certificates and academic documents (assignments, syllabus, notes, sessional, year plan)",
@@ -658,6 +673,10 @@
     "/admission_forms/{formConfigId}": {
       "schema": "AdmissionFormConfig",
       "description": "Admin-managed Google Registration Form metadata and QR code target URL"
+    },
+    "/deleted_admissions/{tombstoneId}": {
+      "schema": "DeletedAdmissionRecord",
+      "description": "Tombstone records of Admin-deleted student admissions used to suppress re-importing deleted students during Google Form fetches"
     },
     "/documents/{documentId}": {
       "schema": "DocumentRecord",

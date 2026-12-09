@@ -25,7 +25,7 @@ export const CampusSkeletonPreview: React.FC<CampusSkeletonPreviewProps> = ({
   isSimulated = false,
 }) => {
   return (
-    <div className="relative min-h-screen w-screen overflow-hidden bg-slate-100 dark:bg-[#181b20] font-sans text-slate-900 dark:text-[#f8fafc] antialiased flex flex-col">
+    <div className="relative min-h-[100dvh] w-full overflow-hidden bg-slate-100 dark:bg-[#181b20] font-sans text-slate-900 dark:text-[#f8fafc] antialiased flex flex-col">
       {/* Background Gradient Shade */}
       <GradientGreyBackground />
 

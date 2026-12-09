@@ -35,15 +35,15 @@ export const RightSideModal: React.FC<RightSideModalProps> = ({
   return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[120] bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-end p-3 sm:p-5 md:pl-[270px]"
+      className="fixed inset-0 z-[120] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center md:justify-end p-2.5 sm:p-5 md:pl-[270px] pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:pb-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          'w-full max-w-full min-w-0 max-h-[calc(100vh-1.5rem)] sm:max-h-[calc(100vh-2.5rem)] overflow-y-auto overflow-x-hidden animate-in fade-in slide-in-from-right-4 duration-150',
+          'w-full max-w-full min-w-0 max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] overflow-y-auto overflow-x-hidden overscroll-contain animate-in fade-in slide-in-from-bottom-4 sm:slide-in-from-right-4 duration-150',
           maxWidthClass,
           !bare &&
-            'bg-white dark:bg-[#1e2229] rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4',
+            'bg-white dark:bg-[#1e2229] rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xl p-4 sm:p-5 space-y-4',
           panelClassName
         )}
       >

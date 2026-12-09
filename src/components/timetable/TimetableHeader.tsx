@@ -257,7 +257,7 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
                     </button>
 
                     {isClearMenuOpen && (
-                      <div className="absolute right-0 sm:left-0 mt-1.5 w-72 max-h-72 overflow-y-auto rounded-2xl bg-white dark:bg-[#232832] border border-slate-200 dark:border-[#4b5262] shadow-xl z-50 p-1.5 space-y-1">
+                      <div className="fixed inset-x-4 top-24 sm:absolute sm:inset-x-auto sm:left-0 sm:top-auto sm:mt-1.5 w-auto sm:w-72 max-h-[60dvh] sm:max-h-72 overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-[#232832] border border-slate-200 dark:border-[#4b5262] shadow-xl z-50 p-1.5 space-y-1">
                         <div className="px-2.5 py-1.5 border-b border-slate-100 dark:border-[#373e4b]">
                           <p className="text-[11px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400">
                             One-Click Clear Faculty Schedule
@@ -313,12 +313,12 @@ export const TimetableHeader: React.FC<TimetableHeaderProps> = ({
           )}
 
           {/* Course / Class Selector */}
-          <div className="theme-dropdown-trigger flex items-center gap-1 px-2.5 py-1.5 rounded-xl border transition-colors">
+          <div className="theme-dropdown-trigger flex items-center gap-1 px-2.5 py-1.5 rounded-xl border transition-colors max-w-full min-w-0">
             <Filter className="w-3 h-3 text-brand shrink-0" />
             <select
               value={selectedBatch}
               onChange={(e) => onSelectBatch(e.target.value)}
-              className="text-xs font-bold bg-transparent border-none focus:outline-hidden cursor-pointer"
+              className="text-xs font-bold bg-transparent border-none focus:outline-hidden cursor-pointer max-w-full min-w-0 truncate"
             >
               <option value="ALL">All Courses</option>
               {availableBatches.map((b) => (

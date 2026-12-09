@@ -22,11 +22,22 @@ import {
   X,
   ExternalLink,
   Loader2,
+  Trash2,
+  Mail,
 } from 'lucide-react';
 import { UserProfile, ERPModuleId } from '../../types';
 import { useERP } from '../../context/ERPContext';
 import { cn } from '../../lib/utils';
 import { ThemeToggleButton } from '../common/ThemeToggleButton';
+import {
+  getGoogleFormsAccessToken,
+  signInGoogleForms,
+} from '../../services/googleFormsService';
+import {
+  formatRealTimestamp,
+  formatFullTooltipTimestamp,
+  parseTimestampMs,
+} from '../../utils/timeHelpers';
 
 interface NavbarProps {
   user: UserProfile;
@@ -51,7 +62,30 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showUserMenu, setShowUserMenu] = useState(false);
   const notificationMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
-  const [selectedTerm, setSelectedTerm] = useState('Fall 2026');
+  const [selectedTerm, setSelectedTermState] = useState<string>(() => {
+    try {
+      return localStorage.getItem('omnicampus_selected_term') || 'Fall 2026';
+    } catch {
+      return 'Fall 2026';
+    }
+  });
+  const setSelectedTerm = (term: string) => {
+    setSelectedTermState(term);
+    try {
+      localStorage.setItem('omnicampus_selected_term', term);
+      window.dispatchEvent(new CustomEvent('omnicampus:term-change', { detail: term }));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  useEffect(() => {
+    const onTermChange = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail) setSelectedTermState(detail);
+    };
+    window.addEventListener('omnicampus:term-change', onTermChange);
+    return () => window.removeEventListener('omnicampus:term-change', onTermChange);
+  }, []);
 
   useEffect(() => {
     if (!showUserMenu && !showNotificationMenu) return;
@@ -95,6 +129,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     'all' | 'pending' | 'approved' | 'rejected'
   >('pending');
   const [processingRequestId, setProcessingRequestId] = useState<string | null>(null);
+  const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
+  const [confirmApproveItemId, setConfirmApproveItemId] = useState<string | null>(null);
   const [requestActionFeedback, setRequestActionFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -109,35 +145,46 @@ export const Navbar: React.FC<NavbarProps> = ({
     roleRequests,
     approveRoleRequest,
     rejectRoleRequest,
+    deleteRoleRequest,
     admissions,
+    deleteAdmission,
+    onboardAndEmailRegisteredStudent,
     lecturePlans,
   } = useERP();
 
-  // Filter notifications relevant to current user
-  const userNotifications = notifications.filter((n) => {
-    if (!n.recipientRole || n.recipientRole === 'All') return true;
-    if (role === 'Student') {
-      if (n.recipientRole !== 'Student') return false;
-      if (n.recipientId && currentUser.idNumber && n.recipientId !== currentUser.idNumber) {
-        return false;
-      }
-      return true;
-    }
-    if (role === 'Faculty' || role === 'Director') {
-      if (n.recipientRole !== 'Faculty' && n.recipientRole !== 'Director') return false;
-      if (n.recipientId) {
-        const target = n.recipientId.toLowerCase().trim();
-        const myEmail = (currentUser.email || '').toLowerCase().trim();
-        const myUid = (currentUser.uid || '').toLowerCase().trim();
-        const myId = (currentUser.idNumber || '').toLowerCase().trim();
-        if (target !== myEmail && target !== myUid && target !== myId) {
+  // Filter and sort notifications relevant to current user (newest first by real arrival timestamp)
+  const userNotifications = React.useMemo(() => {
+    const filtered = notifications.filter((n) => {
+      if (!n.recipientRole || n.recipientRole === 'All') return true;
+      if (role === 'Student') {
+        if (n.recipientRole !== 'Student') return false;
+        if (n.recipientId && currentUser.idNumber && n.recipientId !== currentUser.idNumber) {
           return false;
         }
+        return true;
       }
-      return true;
-    }
-    return n.recipientRole === role;
-  });
+      if (role === 'Faculty' || role === 'Director') {
+        if (n.recipientRole !== 'Faculty' && n.recipientRole !== 'Director') return false;
+        if (n.recipientId) {
+          const target = n.recipientId.toLowerCase().trim();
+          const myEmail = (currentUser.email || '').toLowerCase().trim();
+          const myUid = (currentUser.uid || '').toLowerCase().trim();
+          const myId = (currentUser.idNumber || '').toLowerCase().trim();
+          if (target !== myEmail && target !== myUid && target !== myId) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return n.recipientRole === role;
+    });
+
+    return [...filtered].sort((a, b) => {
+      const ta = parseTimestampMs(a.timestamp || a.createdAt || a.metadata?.createdAt || a.time);
+      const tb = parseTimestampMs(b.timestamp || b.createdAt || b.metadata?.createdAt || b.time);
+      return tb - ta;
+    });
+  }, [notifications, role, currentUser.idNumber, currentUser.email, currentUser.uid]);
 
   // Build unified Admin "All Requests" feed across Director/Faculty/Student signups, Student QR Registrations, and Lecture Cover requests
   type UnifiedRequestItem = {
@@ -148,7 +195,9 @@ export const Navbar: React.FC<NavbarProps> = ({
     subtitle: string;
     meta: string;
     timestamp: string;
+    email?: string;
     roleRequestId?: string;
+    admissionId?: string;
     requestedRoleLabel?: string;
     targetModule?: ERPModuleId;
   };
@@ -173,6 +222,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         subtitle: `${req.email} · ${req.department || 'Campus'}`,
         meta: `${req.requestedRole} Account Request (${req.employeeId || 'New Account'})`,
         timestamp: req.createdAt || '',
+        email: req.email,
         roleRequestId: req.id,
         requestedRoleLabel: req.requestedRole,
       });
@@ -198,7 +248,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             cand.source === 'Google Form'
               ? `QR Form Registration · ${cand.stage}`
               : `Admission Application · ${cand.stage}`,
-          timestamp: cand.appliedDate || '',
+          timestamp: cand.submittedAt || cand.appliedDate || '',
+          email: cand.email,
+          admissionId: cand.id,
           targetModule: 'admissions',
         });
       });
@@ -222,7 +274,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         });
       });
 
-    items.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+    items.sort((a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp));
     return items;
   }, [role, roleRequests, admissions, lecturePlans]);
 
@@ -259,16 +311,46 @@ export const Navbar: React.FC<NavbarProps> = ({
     return fallback;
   };
 
-  const handleApproveRequest = async (requestId: string, applicantName: string, requestedRole: string) => {
+  const handleApproveRequest = async (
+    requestId: string,
+    applicantName: string,
+    requestedRole: string,
+    sendMail = true
+  ) => {
+    setConfirmApproveItemId(null);
     setProcessingRequestId(requestId);
     setRequestActionFeedback(null);
     try {
-      await approveRoleRequest(requestId);
+      let gmailToken: string | undefined;
+      if (sendMail) {
+        gmailToken = getGoogleFormsAccessToken() || undefined;
+        if (!gmailToken) {
+          try {
+            const authRes = await signInGoogleForms(currentUser?.email || undefined);
+            gmailToken = authRes.accessToken;
+          } catch {
+            // Proceed with approval and Firebase password-reset link even if Gmail popup is dismissed
+          }
+        }
+      }
+
+      const result = await approveRoleRequest(requestId, {
+        workspaceAccessToken: gmailToken,
+        sendApprovalEmail: sendMail,
+        sendPasswordResetLink: sendMail,
+      });
+
+      const mailSuffix = result?.emailSent
+        ? ' Approval email & login/password link dispatched.'
+        : result?.emailWarning
+        ? ` (${result.emailWarning})`
+        : '';
+
       setRequestActionFeedback({
         type: 'success',
-        message: `Approved ${applicantName} as ${requestedRole}.`,
+        message: `Approved ${applicantName} as ${requestedRole}.${mailSuffix}`,
       });
-      window.setTimeout(() => setRequestActionFeedback(null), 3500);
+      window.setTimeout(() => setRequestActionFeedback(null), 4500);
     } catch (err) {
       setRequestActionFeedback({
         type: 'error',
@@ -276,6 +358,44 @@ export const Navbar: React.FC<NavbarProps> = ({
           err,
           'Could not approve this request. Please check your connection and try again.'
         )}`,
+      });
+    } finally {
+      setProcessingRequestId(null);
+    }
+  };
+
+  const handleApproveAdmissionRequest = async (admissionId: string, candidateName: string) => {
+    const candidate = admissions.find((c) => c.id === admissionId);
+    if (!candidate) return;
+    setConfirmApproveItemId(null);
+    setProcessingRequestId(admissionId);
+    setRequestActionFeedback(null);
+    try {
+      let gmailToken = getGoogleFormsAccessToken() || undefined;
+      if (!gmailToken) {
+        const authRes = await signInGoogleForms(currentUser?.email || undefined);
+        gmailToken = authRes.accessToken;
+      }
+      const res = await onboardAndEmailRegisteredStudent(candidate, gmailToken);
+      if (res.ok && res.emailSent) {
+        setRequestActionFeedback({
+          type: 'success',
+          message: `Approved ${candidateName} & emailed login password and Login Page URL.`,
+        });
+        window.setTimeout(() => setRequestActionFeedback(null), 4500);
+      } else {
+        setRequestActionFeedback({
+          type: 'error',
+          message: res.error || `Could not email login credentials to ${candidateName}.`,
+        });
+      }
+    } catch (err) {
+      setRequestActionFeedback({
+        type: 'error',
+        message: formatRequestActionError(
+          err,
+          `Could not approve and email ${candidateName}. Please try again.`
+        ),
       });
     } finally {
       setProcessingRequestId(null);
@@ -298,6 +418,35 @@ export const Navbar: React.FC<NavbarProps> = ({
         message: `Action failed: ${formatRequestActionError(
           err,
           'Could not decline this request. Please try again.'
+        )}`,
+      });
+    } finally {
+      setProcessingRequestId(null);
+    }
+  };
+
+  const handleDeleteApprovalItem = async (req: UnifiedRequestItem) => {
+    const targetId = req.roleRequestId || req.admissionId || req.id;
+    setConfirmDeleteItemId(null);
+    setProcessingRequestId(targetId);
+    setRequestActionFeedback(null);
+    try {
+      if (req.roleRequestId) {
+        await deleteRoleRequest(req.roleRequestId);
+      } else if (req.admissionId) {
+        await deleteAdmission(req.admissionId);
+      }
+      setRequestActionFeedback({
+        type: 'success',
+        message: `Permanently deleted ${req.title} from the database.`,
+      });
+      window.setTimeout(() => setRequestActionFeedback(null), 3500);
+    } catch (err) {
+      setRequestActionFeedback({
+        type: 'error',
+        message: `Delete failed: ${formatRequestActionError(
+          err,
+          'Could not delete this approval record. Please try again.'
         )}`,
       });
     } finally {
@@ -343,19 +492,21 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header
       id="top-navbar"
-      className="pointer-events-auto relative h-16 w-full rounded-3xl bg-transparent backdrop-blur-xl border border-white/65 dark:border-white/15 px-3 sm:px-4 md:px-5 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 transition-all duration-200"
+      className="pointer-events-auto relative h-12 sm:h-16 w-full rounded-2xl sm:rounded-3xl bg-transparent border border-white/65 dark:border-white/15 px-2 sm:px-4 md:px-5 flex items-center justify-between gap-1 sm:gap-2 shrink-0 transition-colors duration-200"
     >
       {/* Left section: Toggle Hamburger + Breadcrumbs / Current Module */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0 relative z-10">
-        {/* Sidebar Collapse Toggle Button */}
+      <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 md:flex-initial md:shrink-0 relative z-10">
+        {/* Sidebar Collapse / Mobile Drawer Toggle Button */}
         {onToggleSidebar && (
           <button
+            type="button"
             onClick={onToggleSidebar}
             id="navbar-toggle-sidebar"
             className="p-1.5 sm:p-2 rounded-xl text-slate-600 dark:text-[#a3f7bf] hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-[#354146] transition-colors cursor-pointer shrink-0"
-            title={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={isSidebarCollapsed ? 'Expand sidebar' : 'Toggle navigation menu'}
+            aria-label="Toggle navigation menu"
           >
-            <Menu className="w-5 h-5" />
+            <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         )}
 
@@ -386,8 +537,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Mobile & Tablet Current Module Chip */}
-        <div className="lg:hidden flex items-center min-w-0">
-          <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-white/70 dark:bg-[#354146] border border-slate-300/70 dark:border-[#55666d] text-slate-800 dark:text-white text-xs font-bold truncate max-w-[120px] xs:max-w-[170px] sm:max-w-[220px] shadow-2xs">
+        <div className="lg:hidden flex items-center min-w-0 flex-1">
+          <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-white/70 dark:bg-[#354146] border border-slate-300/70 dark:border-[#55666d] text-slate-800 dark:text-white text-[11px] sm:text-xs font-bold truncate max-w-full sm:max-w-[220px] shadow-2xs">
             {moduleNames[currentModule]}
           </span>
         </div>
@@ -419,7 +570,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           title="Search"
           aria-label="Search"
         >
-          <Search className="w-4 h-4" />
+          <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
 
         {/* Academic Term Selector (Large 2XL screens only) */}
@@ -438,7 +589,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Animated Day/Night Toggle Switch */}
-        <div className="shrink-0">
+        <div className="shrink-0 scale-[0.82] sm:scale-100 origin-center -mx-1 sm:mx-0">
           <ThemeToggleButton size="sm" />
         </div>
 
@@ -447,7 +598,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           id="ai-assistant-toggle-button"
           onClick={onToggleAiDrawer}
           title="Campus Operations & Institutional Guide"
-          className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition-all shadow-xs cursor-pointer border border-slate-700 shrink-0"
+          className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-full bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition-all shadow-xs cursor-pointer border border-slate-700 shrink-0"
         >
           <HelpCircle className="w-3.5 h-3.5 text-slate-200 shrink-0" />
           <span className="hidden lg:inline text-[11px]">Campus Desk</span>
@@ -466,11 +617,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               setShowUserMenu(false);
             }}
             aria-label="Notifications"
-            className="p-2 rounded-full text-slate-600 dark:text-[#a3f7bf] hover:text-slate-900 dark:hover:text-white hover:bg-white/80 dark:hover:bg-[#4e5c61] border border-slate-300/70 dark:border-[#55666d] bg-white/60 dark:bg-[#354146] transition-colors relative cursor-pointer shadow-2xs shrink-0"
+            className="p-1.5 sm:p-2 rounded-full text-slate-600 dark:text-[#a3f7bf] hover:text-slate-900 dark:hover:text-white hover:bg-white/80 dark:hover:bg-[#4e5c61] border border-slate-300/70 dark:border-[#55666d] bg-white/60 dark:bg-[#354146] transition-colors relative cursor-pointer shadow-2xs shrink-0"
           >
-            <Bell className="w-4 h-4" />
+            <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             {bellBadgeCount > 0 ? (
-              <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-brand text-[9px] font-bold text-white ring-2 ring-white dark:ring-[#435055]">
+              <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 sm:h-4 sm:min-w-4 px-1 items-center justify-center rounded-full bg-brand text-[8px] sm:text-[9px] font-bold text-white ring-2 ring-white dark:ring-[#435055]">
                 {bellBadgeCount > 9 ? '9+' : bellBadgeCount}
               </span>
             ) : user.unreadNotifications > 0 ? (
@@ -488,8 +639,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                 exit={{ opacity: 0, scale: 0.95, y: -4 }}
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                 className={cn(
-                  'theme-dropdown-panel absolute right-0 mt-2 rounded-2xl shadow-xl border py-2.5 z-50 origin-top-right',
-                  role === 'Admin' ? 'w-[21rem] sm:w-[29rem]' : 'w-80 sm:w-96'
+                  'theme-dropdown-panel fixed inset-x-2 top-[60px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 w-auto max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain rounded-2xl shadow-xl border py-2 z-50 origin-top-right',
+                  role === 'Admin' ? 'sm:w-[29rem]' : 'sm:w-96'
                 )}
               >
                 {/* Header */}
@@ -667,7 +818,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                               req.category === 'faculty' ||
                               req.category === 'student_signup') &&
                             Boolean(req.roleRequestId);
-                          const isBusy = processingRequestId === req.roleRequestId;
+                          const isStudentRegReq =
+                            req.category === 'student_registration' && Boolean(req.admissionId);
+                          const hasValidStudentRegEmail = Boolean(
+                            req.email &&
+                              req.email.includes('@') &&
+                              req.email.trim().toLowerCase() !== 'not-provided@email.com'
+                          );
+                          const canDelete = isRoleReq || isStudentRegReq;
+                          const isBusy =
+                            processingRequestId === req.roleRequestId ||
+                            processingRequestId === req.admissionId;
+                          const isConfirmingDelete = confirmDeleteItemId === req.id;
+                          const isConfirmingApprove = confirmApproveItemId === req.id;
                           const roleLabel =
                             req.requestedRoleLabel ||
                             (req.category === 'director'
@@ -721,34 +884,113 @@ export const Navbar: React.FC<NavbarProps> = ({
                                   </div>
                                 </div>
 
-                                <span
-                                  className={cn(
-                                    'px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide shrink-0 border',
-                                    req.status === 'pending'
-                                      ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40'
-                                      : req.status === 'approved'
-                                      ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40'
-                                      : 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40'
+                                <div className="flex flex-col items-end gap-1 shrink-0">
+                                  <span
+                                    className={cn(
+                                      'px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide border',
+                                      req.status === 'pending'
+                                        ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40'
+                                        : req.status === 'approved'
+                                        ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40'
+                                        : 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40'
+                                    )}
+                                  >
+                                    {req.status}
+                                  </span>
+                                  {req.timestamp && (
+                                    <span
+                                      title={formatFullTooltipTimestamp(req.timestamp)}
+                                      className="text-[10px] text-slate-400 dark:text-slate-300 whitespace-nowrap"
+                                    >
+                                      {formatRealTimestamp(req.timestamp)}
+                                    </span>
                                   )}
-                                >
-                                  {req.status}
-                                </span>
+                                </div>
                               </div>
 
+                              {/* Inline Confirmation: Approve & Send Email */}
+                              {isConfirmingApprove && (
+                                <div className="ml-9 p-2 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+                                  <p className="text-[10px] font-semibold text-emerald-900 dark:text-emerald-200 leading-snug">
+                                    Approve <strong>{req.title}</strong> and email Login Page URL +
+                                    password / reset option to{' '}
+                                    <span className="underline">{req.email || 'user'}</span>?
+                                  </p>
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setConfirmApproveItemId(null)}
+                                      className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 text-[10px] font-semibold text-slate-600 dark:text-slate-200 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        if (isRoleReq && req.roleRequestId) {
+                                          void handleApproveRequest(
+                                            req.roleRequestId,
+                                            req.title,
+                                            roleLabel,
+                                            true
+                                          );
+                                        } else if (isStudentRegReq && req.admissionId) {
+                                          void handleApproveAdmissionRequest(
+                                            req.admissionId,
+                                            req.title
+                                          );
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                                    >
+                                      <Mail className="w-2.5 h-2.5" />
+                                      <span>Confirm & Send Mail</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Inline Confirmation: Delete Approval */}
+                              {isConfirmingDelete && (
+                                <div className="ml-9 p-2 rounded-lg bg-rose-50/90 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-semibold text-rose-800 dark:text-rose-200">
+                                    Delete this approval record?
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setConfirmDeleteItemId(null)}
+                                      className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 text-[10px] font-semibold text-slate-600 dark:text-slate-200 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleDeleteApprovalItem(req)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+                                    >
+                                      <Trash2 className="w-2.5 h-2.5" />
+                                      <span>Confirm Delete</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
                               {/* Inline Actions */}
-                              <div className="flex items-center justify-end gap-1.5 pl-9">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5 pl-9">
                                 {isRoleReq && req.status === 'pending' && req.roleRequestId && (
                                   <>
                                     <button
                                       type="button"
                                       disabled={isBusy}
-                                      onClick={() =>
-                                        handleApproveRequest(
-                                          req.roleRequestId!,
-                                          req.title,
-                                          roleLabel
-                                        )
-                                      }
+                                      onClick={() => {
+                                        setConfirmDeleteItemId(null);
+                                        setConfirmApproveItemId(req.id);
+                                      }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[10px] font-bold transition-colors cursor-pointer"
                                     >
                                       {isBusy ? (
@@ -756,7 +998,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                                       ) : (
                                         <Check className="w-3 h-3" />
                                       )}
-                                      <span>Approve</span>
+                                      <span>Approve & Mail</span>
                                     </button>
                                     <button
                                       type="button"
@@ -776,19 +1018,37 @@ export const Navbar: React.FC<NavbarProps> = ({
                                   <button
                                     type="button"
                                     disabled={isBusy}
-                                    onClick={() =>
-                                      handleApproveRequest(
-                                        req.roleRequestId!,
-                                        req.title,
-                                        roleLabel
-                                      )
-                                    }
+                                    onClick={() => {
+                                      setConfirmDeleteItemId(null);
+                                      setConfirmApproveItemId(req.id);
+                                    }}
                                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[10px] font-bold transition-colors cursor-pointer"
                                   >
                                     <Check className="w-3 h-3" />
-                                    <span>Approve Instead</span>
+                                    <span>Approve & Mail</span>
                                   </button>
                                 )}
+
+                                {isStudentRegReq &&
+                                  req.status === 'pending' &&
+                                  hasValidStudentRegEmail && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        setConfirmDeleteItemId(null);
+                                        setConfirmApproveItemId(req.id);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Mail className="w-3 h-3" />
+                                      )}
+                                      <span>Approve & Send Mail</span>
+                                    </button>
+                                  )}
 
                                 {req.targetModule && onSelectModule && (
                                   <button
@@ -805,6 +1065,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                                         : 'Open Lecture Plan'}
                                     </span>
                                     <ExternalLink className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setConfirmApproveItemId(null);
+                                      setConfirmDeleteItemId(
+                                        isConfirmingDelete ? null : req.id
+                                      );
+                                    }}
+                                    title="Delete approval"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-500 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 border border-transparent hover:border-rose-200 dark:hover:border-rose-500/30 disabled:opacity-50 text-[10px] font-bold transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete</span>
                                   </button>
                                 )}
                               </div>
@@ -858,8 +1136,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                                 {item.title}
                               </p>
                             </div>
-                            <span className="text-[10px] text-slate-400 dark:text-slate-300 shrink-0">
-                              {item.time}
+                            <span
+                              title={formatFullTooltipTimestamp(
+                                item.timestamp || item.createdAt || item.metadata?.createdAt || item.time
+                              )}
+                              className="text-[10px] text-slate-400 dark:text-slate-300 shrink-0 whitespace-nowrap"
+                            >
+                              {formatRealTimestamp(
+                                item.timestamp || item.createdAt || item.metadata?.createdAt,
+                                item.time
+                              )}
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-600 dark:text-slate-200 mt-1 line-clamp-2 leading-relaxed pl-6">
@@ -910,7 +1196,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <img
                 src={currentUser.avatar}
                 alt={currentUser.name}
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-[#55666d]"
+                className="w-6 h-6 sm:w-8 sm:h-8 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-[#55666d]"
               />
               <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#29a19c] border border-white dark:border-[#435055]" />
             </div>
@@ -933,11 +1219,28 @@ export const Navbar: React.FC<NavbarProps> = ({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: -4 }}
                 transition={{ duration: 0.15 }}
-                className="theme-dropdown-panel absolute right-0 mt-2 w-56 rounded-2xl shadow-xl border py-1.5 z-50 origin-top-right"
+                className="theme-dropdown-panel fixed inset-x-2.5 top-[60px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 w-auto sm:w-60 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain rounded-2xl shadow-xl border py-1.5 z-50 origin-top-right"
               >
                 <div className="px-3.5 py-2 border-b border-slate-100 dark:border-white/15">
                   <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{currentUser.name}</p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-300 truncate">{currentUser.email}</p>
+                </div>
+
+                {/* Compact Academic Term Selector on < 2XL viewports */}
+                <div className="2xl:hidden px-3 py-2 border-b border-slate-100 dark:border-white/15 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    <Calendar className="w-3.5 h-3.5 text-brand shrink-0" />
+                    Term
+                  </span>
+                  <select
+                    value={selectedTerm}
+                    onChange={(e) => setSelectedTerm(e.target.value)}
+                    aria-label="Academic Term"
+                    className="bg-slate-100 dark:bg-[#354146] border border-slate-200 dark:border-white/15 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-800 dark:text-white focus:outline-hidden cursor-pointer"
+                  >
+                    <option value="Fall 2026">Fall 2026</option>
+                    <option value="Spring 2027">Spring 2027</option>
+                  </select>
                 </div>
 
                 <div className="p-1 space-y-0.5">

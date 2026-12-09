@@ -167,13 +167,18 @@ export function getMatchingTimetableSlotsForSyllabus(
   slots: TimetableSlot[];
   matchLevel: 'subject' | 'course-semester' | 'faculty-all' | 'none';
 } {
+  const validWeekdays = new Set(['monday', 'tuesday', 'wednesday', 'thursday', 'friday']);
   const validSlots = facultySlots.filter((s) => {
     if (s.type === 'Break') return false;
+    const dayKey = (s.day || '').trim().toLowerCase();
+    if (!validWeekdays.has(dayKey)) return false;
     if (slotOverlapsLunchBreak(s.time, s.durationMinutes)) return false;
-    // Allow 1-hr or 2-hr slots (if durationMinutes exists, validate; else check time string)
     const hrs = getLectureSlotDurationHours(s.time);
     const dur = s.durationMinutes;
-    return hrs === 1 || hrs === 2 || dur === 60 || dur === 120;
+    if (hrs === 1 || hrs === 2 || dur === 60 || dur === 120) return true;
+    // Also honor any valid assigned non-lunch teaching slot (e.g., 45m / 90m legacy or custom slots)
+    const parsed = parseTimeToMinutes(s.time);
+    return parsed.end > parsed.start;
   });
 
   if (validSlots.length === 0) {
@@ -191,11 +196,11 @@ export function getMatchingTimetableSlotsForSyllabus(
       const meta = inferSlotProgramAndSemester(s);
       const progOk = !cleanProg || meta.program.toLowerCase() === cleanProg;
       const semOk = !targetSem || meta.semester === targetSem;
+      const slotTitle = (s.courseTitle || '').trim().toLowerCase();
       const titleOk =
         Boolean(cleanSub) &&
-        ((s.courseTitle || '').trim().toLowerCase() === cleanSub ||
-          (s.courseTitle || '').trim().toLowerCase().includes(cleanSub) ||
-          cleanSub.includes((s.courseTitle || '').trim().toLowerCase()));
+        Boolean(slotTitle) &&
+        (slotTitle === cleanSub || slotTitle.includes(cleanSub) || cleanSub.includes(slotTitle));
       const codeOk =
         Boolean(cleanCode) && (s.courseCode || '').trim().toLowerCase() === cleanCode;
       return progOk && semOk && (titleOk || codeOk);
@@ -224,6 +229,299 @@ export function getMatchingTimetableSlotsForSyllabus(
 export interface DetectedSyllabusTopic {
   unit: string;
   topicName: string;
+}
+
+export interface StructuredSyllabusParseResult {
+  detectedSubject: string;
+  topics: DetectedSyllabusTopic[];
+}
+
+const UNIT_PREFIX_RE = /^(?:unit|module|chapter|section|part)\s*(?:[ivxlcdm]+|\d+)(?:\s*[:\-–—.(].*)?$/i;
+const UNIT_HEADER_ONLY_RE = /^(unit|module|chapter|section|part)\s*([ivxlcdm]+|\d+)$/i;
+const UNIT_NUMBER_ONLY_RE = /^(\d+)$/;
+const CSV_HEADER_TOKENS = new Set([
+  'unit',
+  'units',
+  'module',
+  'modules',
+  'chapter',
+  'chapters',
+  'topic',
+  'topics',
+  'lecture',
+  'lectures',
+  'lecture topic',
+  'lecture topics',
+  'topic name',
+  'name of lecture',
+  'syllabus',
+  'sr',
+  'sr no',
+  'sr. no.',
+  's.no',
+  'no',
+  '#',
+]);
+const METADATA_LINE_RE = /^(?:textbooks?|reference\s+books?|references?|course\s+outcomes?|credits?|hours?|total\s+hours?|prerequisites?|evaluation|assessment)\s*[:\-–—]?/i;
+const SUBJECT_META_RE = /^(?:subject|course(?:\s+title|\s+name)?)\s*[:\-–—]\s*(.+)$/i;
+
+/**
+ * Finds the first ":" outside of double quotes, parentheses, and brackets.
+ */
+function findFirstColonOutsideQuotes(input: string): number {
+  let inQuotes = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"') {
+      if (inQuotes && input[i + 1] === '"') {
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '(') parenDepth++;
+      else if (ch === ')' && parenDepth > 0) parenDepth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+      else if (ch === ':' && parenDepth === 0 && bracketDepth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Splits a CSV/delimiter line on commas, semicolons, or tabs while keeping
+ * quoted strings and parenthesized/bracketed lists like
+ * "CNN Architectures (LeNet, AlexNet, VGG)" intact.
+ */
+function splitRespectingQuotesAndParens(input: string, allowSemicolon = true): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+
+    if (ch === '"') {
+      if (inQuotes && input[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (!inQuotes) {
+      if (ch === '(') parenDepth++;
+      else if (ch === ')' && parenDepth > 0) parenDepth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+
+      const isDelimiter =
+        ch === ',' || ch === '\t' || (allowSemicolon && ch === ';');
+      if (isDelimiter && parenDepth === 0 && bracketDepth === 0) {
+        result.push(current.trim());
+        current = '';
+        continue;
+      }
+    }
+
+    current += ch;
+  }
+
+  result.push(current.trim());
+  return result.filter((part) => part.length > 0);
+}
+
+/**
+ * Capitalizes the first alphabetic letter of a topic label (after any leading
+ * non-alphanumeric punctuation) while preserving acronyms and remaining casing.
+ */
+export function capitalizeTopicFirstLetter(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/^([^a-zA-Z0-9]*)([a-z])/, (_, prefix: string, ch: string) => {
+    return `${prefix}${ch.toUpperCase()}`;
+  });
+}
+
+function cleanTopicLabel(raw: string): string {
+  const cleaned = raw
+    .replace(/^[-•*▪◦‣➤►]+\s*/, '')
+    .replace(/^\(?\d+[.)]\s+/, '')
+    .replace(/^[a-z][.)]\s+/i, '')
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return capitalizeTopicFirstLetter(cleaned);
+}
+
+function cleanUnitLabel(raw: string): string {
+  const trimmed = raw
+    .replace(/^#+\s*/, '')
+    .replace(/^[-•*]+\s*/, '')
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/[:\-–—]\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Bare number like "1" -> "Unit 1"
+  const numOnly = trimmed.match(UNIT_NUMBER_ONLY_RE);
+  if (numOnly) {
+    return `Unit ${numOnly[1]}`;
+  }
+
+  // Normalize "unit 1" / "UNIT 2" / "module 3" when no unit name is provided
+  const headerOnly = trimmed.match(UNIT_HEADER_ONLY_RE);
+  if (headerOnly) {
+    const keyword = headerOnly[1].charAt(0).toUpperCase() + headerOnly[1].slice(1).toLowerCase();
+    return `${keyword} ${headerOnly[2].toUpperCase()}`;
+  }
+
+  return trimmed;
+}
+
+function isCsvHeaderRow(cells: string[]): boolean {
+  if (cells.length === 0) return true;
+  return cells.every((cell) => {
+    const normalized = cell.trim().toLowerCase().replace(/["']/g, '');
+    return CSV_HEADER_TOKENS.has(normalized);
+  });
+}
+
+/**
+ * Deterministically parses structured CSV, TSV, Markdown, or plain-text syllabi
+ * containing Units/Modules and comma-, semicolon-, bullet-, or newline-separated topics.
+ *
+ * Rules:
+ * - When a unit line contains ":" (outside quotes), topics start immediately after ":".
+ * - If no unit name precedes ":" (e.g. "Unit 1: Topic A, Topic B" or "1: Topic A, Topic B"),
+ *   the unit label uses only the unit number ("Unit 1").
+ * - If a unit name is explicitly given before ":" (e.g. "Unit 1 - Basics: Topic A, Topic B")
+ *   or in a quoted CSV Unit column, that unit name is preserved.
+ */
+export function parseStructuredSyllabusText(rawText: string): StructuredSyllabusParseResult {
+  const normalized = (rawText || '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) {
+    return { detectedSubject: '', topics: [] };
+  }
+
+  let detectedSubject = '';
+  let currentUnit = 'Unit 1';
+  const topics: DetectedSyllabusTopic[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushTopic = (unit: string, rawTopic: string) => {
+    const topicName = cleanTopicLabel(rawTopic);
+    if (!topicName) return;
+    if (CSV_HEADER_TOKENS.has(topicName.toLowerCase())) return;
+    const cleanUnit = cleanUnitLabel(unit) || 'Unit 1';
+    const dedupeKey = `${cleanUnit.toLowerCase()}|${topicName.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    topics.push({ unit: cleanUnit, topicName });
+  };
+
+  const lines = normalized
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  let skipMetadataSection = false;
+
+  for (const rawLine of lines) {
+    // Strip markdown heading hashes for inspection
+    const line = rawLine.replace(/^#+\s*/, '').trim();
+    if (!line) continue;
+
+    // Detect optional Subject / Course header line
+    const subjectMatch = line.match(SUBJECT_META_RE);
+    if (subjectMatch && subjectMatch[1]) {
+      if (!detectedSubject) {
+        detectedSubject = subjectMatch[1].trim();
+      }
+      continue;
+    }
+
+    // Check if we hit a non-topic metadata section (e.g. Textbooks / References)
+    if (METADATA_LINE_RE.test(line)) {
+      if (!UNIT_PREFIX_RE.test(line)) {
+        skipMetadataSection = true;
+        continue;
+      }
+    }
+
+    // Priority 1: Handle Unit/Module/Number prefix with ":" (outside quotes)
+    // Topics start immediately after the ":" colon; if no unit name is given before ":",
+    // use only the unit number (e.g. "Unit 1").
+    const colonIdx = findFirstColonOutsideQuotes(line);
+    if (colonIdx > 0) {
+      const beforeColonRaw = line.slice(0, colonIdx).trim();
+      const afterColonRaw = line.slice(colonIdx + 1).trim();
+      const beforeColonClean = beforeColonRaw.replace(/^[-•*]+\s*/, '').trim();
+
+      if (
+        UNIT_PREFIX_RE.test(beforeColonClean) ||
+        UNIT_NUMBER_ONLY_RE.test(beforeColonClean)
+      ) {
+        skipMetadataSection = false;
+        currentUnit = cleanUnitLabel(beforeColonClean);
+        if (afterColonRaw) {
+          const afterTopics = splitRespectingQuotesAndParens(afterColonRaw);
+          afterTopics.forEach((t) => pushTopic(currentUnit, t));
+        }
+        continue;
+      }
+    }
+
+    const cells = splitRespectingQuotesAndParens(line);
+    if (cells.length === 0 || isCsvHeaderRow(cells)) {
+      continue;
+    }
+
+    // Priority 2: CSV / multi-column or standalone Unit lines without an unquoted colon
+    // (e.g. `"Unit 1: Process Management", "Processes, Threads"` or `Unit 1, Topic A, Topic B`)
+    const firstCell = cells[0];
+    if (UNIT_PREFIX_RE.test(firstCell)) {
+      skipMetadataSection = false;
+      currentUnit = cleanUnitLabel(firstCell);
+
+      for (let c = 1; c < cells.length; c++) {
+        const subTopics = splitRespectingQuotesAndParens(cells[c]);
+        subTopics.forEach((t) => pushTopic(currentUnit, t));
+      }
+      continue;
+    }
+
+    if (skipMetadataSection) {
+      continue;
+    }
+
+    // Handle 3-column CSV like `1, Unit 1, Topic A` or `1, Unit 1 - Basics, Topic A`
+    if (cells.length >= 3 && /^\d+$/.test(cells[0]) && UNIT_PREFIX_RE.test(cells[1])) {
+      currentUnit = cleanUnitLabel(cells[1]);
+      for (let c = 2; c < cells.length; c++) {
+        const subTopics = splitRespectingQuotesAndParens(cells[c]);
+        subTopics.forEach((t) => pushTopic(currentUnit, t));
+      }
+      continue;
+    }
+
+    // Otherwise, treat each comma/semicolon-separated segment on this line as a topic under currentUnit
+    cells.forEach((cell) => pushTopic(currentUnit, cell));
+  }
+
+  return { detectedSubject, topics };
 }
 
 export interface ScheduledSyllabusLecture {

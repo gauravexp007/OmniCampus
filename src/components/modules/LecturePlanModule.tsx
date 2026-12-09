@@ -37,6 +37,7 @@ import {
 import { useERP } from '../../context/ERPContext';
 import { LecturePlanItem, LecturePlanStatus, TimetableSlot } from '../../types';
 import { cn } from '../../lib/utils';
+import { formatRealTimestamp } from '../../utils/timeHelpers';
 import {
   LECTURE_PLAN_TIME_SLOTS,
   TIMETABLE_PROGRAMS,
@@ -50,6 +51,7 @@ import {
 import {
   validateManualLectureDate,
   getNextValidTeachingDateIso,
+  capitalizeTopicFirstLetter,
 } from '../../utils/syllabusScheduler';
 import { SyllabusUploadModal } from './SyllabusUploadModal';
 
@@ -257,6 +259,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
   const [newDurationHours, setNewDurationHours] = useState<1 | 2>(1);
   const [newTimeSlot, setNewTimeSlot] = useState<string>(LECTURE_PLAN_TIME_SLOTS[0].label);
   const [newTopic, setNewTopic] = useState('');
+  const [newUnit, setNewUnit] = useState('Unit 1');
   const [newProgram, setNewProgram] = useState<string>('B.Tech CSE');
   const [newSemester, setNewSemester] = useState<string>('7');
   const [newSubjectName, setNewSubjectName] = useState<string>('');
@@ -272,9 +275,42 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
   const [editDurationHours, setEditDurationHours] = useState<1 | 2>(1);
   const [editTimeSlot, setEditTimeSlot] = useState('');
   const [editTopic, setEditTopic] = useState('');
+  const [editUnit, setEditUnit] = useState('');
   const [editProgram, setEditProgram] = useState<string>('B.Tech CSE');
   const [editSemester, setEditSemester] = useState<string>('7');
   const [editSubjectName, setEditSubjectName] = useState<string>('');
+
+  const unitSuggestions = useMemo(() => {
+    const defaults = ['Unit 1', 'Unit 2', 'Unit 3', 'Unit 4', 'Unit 5'];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    lecturePlans.forEach((p) => {
+      const u = (p.unit || '').trim();
+      if (u && !seen.has(u.toLowerCase())) {
+        seen.add(u.toLowerCase());
+        list.push(u);
+      }
+    });
+    defaults.forEach((u) => {
+      if (!seen.has(u.toLowerCase())) {
+        seen.add(u.toLowerCase());
+        list.push(u);
+      }
+    });
+    return list;
+  }, [lecturePlans]);
+
+  const resolveLectureUnit = (unit?: string): string => {
+    const trimmed = (unit || '').trim();
+    return trimmed || 'Unit 1';
+  };
+
+  const renderUnitBadge = (unit?: string) => (
+    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/50 text-[11px] font-bold max-w-full">
+      <Layers className="w-3 h-3 shrink-0" />
+      <span className="break-words">{resolveLectureUnit(unit)}</span>
+    </span>
+  );
 
   const activeFilterSubjects = useMemo(() => {
     if (semesterFilter === 'all') return [];
@@ -606,25 +642,66 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       .sort((a, b) => (b.missedReportedAt || b.updatedAt || '').localeCompare(a.missedReportedAt || a.updatedAt || ''));
   }, [baseVisiblePlans]);
 
-  // Current logged-in faculty's assigned timetable slots (used to verify free/busy status for cover requests)
+  // Current logged-in faculty's assigned timetable slots (used for syllabus scheduling & cover request conflicts)
   const myTimetableSlots = useMemo(() => {
     if (!isFaculty) return [] as TimetableSlot[];
+
+    const normalizePersonName = (raw?: string): string =>
+      (raw || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^(?:dr|prof|mr|ms|mrs|shri)\.?\s+/i, '')
+        .replace(/\s+/g, ' ');
+
+    const candidateIds = new Set<string>();
+    const candidateEmails = new Set<string>();
+    const candidateNames = new Set<string>();
+
+    if (currentFacultyUid) candidateIds.add(currentFacultyUid.toLowerCase());
+    if (currentFacultyId) candidateIds.add(currentFacultyId);
+    if (currentFacultyEmail) candidateEmails.add(currentFacultyEmail);
+    if (currentFacultyName) candidateNames.add(normalizePersonName(currentFacultyName));
+
+    // Cross-reference registered faculty directory record (often holds the employeeId stored on TimetableSlot.facultyId)
+    const matchedFacultyRecord = faculty.find((f) => {
+      const fEmail = (f.email || '').trim().toLowerCase();
+      const fId = (f.id || '').trim().toLowerCase();
+      const fEmp = (f.employeeId || '').trim().toLowerCase();
+      const fName = normalizePersonName(f.name);
+      if (fEmail && candidateEmails.has(fEmail)) return true;
+      if (fId && candidateIds.has(fId)) return true;
+      if (fEmp && candidateIds.has(fEmp)) return true;
+      if (fName && candidateNames.has(fName)) return true;
+      return false;
+    });
+
+    if (matchedFacultyRecord) {
+      if (matchedFacultyRecord.id) candidateIds.add(matchedFacultyRecord.id.trim().toLowerCase());
+      if (matchedFacultyRecord.employeeId) candidateIds.add(matchedFacultyRecord.employeeId.trim().toLowerCase());
+      if (matchedFacultyRecord.email) candidateEmails.add(matchedFacultyRecord.email.trim().toLowerCase());
+      if (matchedFacultyRecord.name) candidateNames.add(normalizePersonName(matchedFacultyRecord.name));
+    }
+
     return timetableSlots.filter((slot) => {
-      if (slot.facultyId && currentFacultyId && slot.facultyId.trim().toLowerCase() === currentFacultyId) {
+      const slotFacultyId = (slot.facultyId || '').trim().toLowerCase();
+      if (slotFacultyId && candidateIds.has(slotFacultyId)) {
         return true;
       }
-      if (slot.facultyEmail && currentFacultyEmail && slot.facultyEmail.trim().toLowerCase() === currentFacultyEmail) {
+      const slotEmail = (slot.facultyEmail || '').trim().toLowerCase();
+      if (slotEmail && candidateEmails.has(slotEmail)) {
         return true;
       }
-      if (slot.instructor && currentFacultyName) {
-        const inst = slot.instructor.trim().toLowerCase();
-        if (inst === currentFacultyName || inst.includes(currentFacultyName) || currentFacultyName.includes(inst)) {
-          return true;
+      const slotInst = normalizePersonName(slot.instructor);
+      if (slotInst) {
+        for (const name of candidateNames) {
+          if (name && (slotInst === name || slotInst.includes(name) || name.includes(slotInst))) {
+            return true;
+          }
         }
       }
       return false;
     });
-  }, [timetableSlots, isFaculty, currentFacultyId, currentFacultyEmail, currentFacultyName]);
+  }, [timetableSlots, faculty, isFaculty, currentFacultyUid, currentFacultyId, currentFacultyEmail, currentFacultyName]);
 
   // Check if currently logged-in faculty has a class conflicting with a requested lecture's date & timeSlot
   const checkAvailabilityForLecture = (
@@ -789,7 +866,8 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       const created = await addLecturePlan({
         date: newDate.trim(),
         timeSlot: newTimeSlot || undefined,
-        topicName: newTopic.trim(),
+        topicName: capitalizeTopicFirstLetter(newTopic.trim()),
+        unit: resolveLectureUnit(newUnit),
         program: newProgram || 'B.Tech CSE',
         courseCode: selectedSubject?.code || undefined,
         courseTitle: selectedSubject?.name || (newSubjectName || undefined),
@@ -977,7 +1055,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         recipientRole: 'Faculty',
         title: `Lecture Cover Request • ${item.courseTitle || item.courseCode || item.topicName}`,
         desc: `${currentUser.name} is unable to take "${item.topicName}" on ${formatted.main} (${coverTimeSlot}). Available faculty with no class at this slot can take charge. Note: ${trimmed}`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'substitute',
         metadata: {
@@ -994,7 +1072,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         recipientRole: 'Admin',
         title: `Cover Request Raised • ${item.courseTitle || item.topicName}`,
         desc: `${currentUser.name} requested a substitute faculty for "${item.topicName}" on ${formatted.main} (${coverTimeSlot}). Reason: ${trimmed}`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'substitute',
         metadata: {
@@ -1093,7 +1171,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         recipientId: item.facultyEmail || item.facultyUid || undefined,
         title: `Acknowledgement: Lecture Covered • ${item.courseTitle || item.topicName}`,
         desc: `${currentUser.name} has accepted and taken charge of your lecture "${item.topicName}" scheduled on ${formatted.main}${slotLabel}.`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'substitute',
         metadata: {
@@ -1110,7 +1188,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         recipientRole: 'Admin',
         title: `Lecture Taken Over • ${item.courseTitle || item.topicName}`,
         desc: `${currentUser.name} took charge of ${item.facultyName}'s lecture "${item.topicName}" on ${formatted.main}${slotLabel}.`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'substitute',
         metadata: {
@@ -1183,7 +1261,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         recipientRole: 'Admin',
         title: `Missed Lecture Reason • ${item.courseCode || formatDisplayDate(item.date).main}`,
         desc: `${currentUser.name} was unable to take "${item.topicName}" on ${formatDisplayDate(item.date).main}. Reason: ${trimmed}`,
-        time: 'Just now',
+        time: formatRealTimestamp(Date.now()),
         read: false,
         type: 'warning',
         metadata: {
@@ -1224,6 +1302,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         : validSlotsForDuration[0] || LECTURE_PLAN_TIME_SLOTS[0].label
     );
     setEditTopic(item.topicName);
+    setEditUnit(resolveLectureUnit(item.unit));
     const resolvedProg = resolveItemProgram(item);
     setEditProgram(resolvedProg);
     const semStr = item.semester ? String(item.semester) : '7';
@@ -1262,7 +1341,8 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
     await updateLecturePlan(item.id, {
       date: editDate.trim(),
       timeSlot: editTimeSlot || undefined,
-      topicName: editTopic.trim(),
+      topicName: capitalizeTopicFirstLetter(editTopic.trim()),
+      unit: resolveLectureUnit(editUnit),
       program: editProgram || 'B.Tech CSE',
       courseCode: selectedSubject?.code || undefined,
       courseTitle: selectedSubject?.name || (editSubjectName || undefined),
@@ -1300,187 +1380,142 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         </div>
       )}
 
-      {/* Header Banner */}
-      <div className="theme-header-banner relative rounded-3xl p-5 sm:p-6 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-12 h-12 rounded-2xl bg-brand-light dark:bg-[#29a19c]/25 border border-brand/25 dark:border-[#a3f7bf]/30 flex items-center justify-center text-brand dark:text-[#a3f7bf] shrink-0">
-              <ClipboardList className="w-6 h-6" />
+      {/* Compact Header Bar */}
+      <div className="theme-header-banner relative rounded-2xl px-4 py-3 sm:px-5 sm:py-3.5 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          {/* Left: Title + Quiet Scope Label (+ Director Switcher) */}
+          <div className="flex items-center gap-3 min-w-0 flex-wrap">
+            <div className="w-9 h-9 rounded-xl bg-brand-light dark:bg-[#29a19c]/25 border border-brand/25 dark:border-[#a3f7bf]/30 flex items-center justify-center text-brand dark:text-[#a3f7bf] shrink-0">
+              <ClipboardList className="w-4.5 h-4.5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-xl sm:text-2xl font-bold text-slate-950 dark:text-white tracking-tight">
-                  {isFaculty
-                    ? `${currentUser.name}'s Lecture Plan`
-                    : isAdmin && selectedTeacherInfo
-                    ? `${selectedTeacherInfo.name}'s Lecture Plan`
-                    : isDirector
-                    ? 'All Faculty Lecture Plans'
-                    : 'Lecture Plan'}
-                </h2>
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-lg border',
-                    isDirector
-                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
-                      : isFaculty
-                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-                      : isAdmin
-                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
-                      : 'bg-slate-100 dark:bg-[#354146] text-slate-700 dark:text-slate-200 border-slate-300 dark:border-[#55666d]'
-                  )}
-                >
-                  {isDirector ? (
-                    <>
-                      <Crown className="w-3 h-3" />
-                      {directorScope === 'my_plan'
-                        ? 'Director Personal Plan • Edit & Manage'
-                        : 'Director Oversight • All Faculty Plans'}
-                    </>
-                  ) : isFaculty ? (
-                    <>
-                      <Lock className="w-3 h-3" />
-                      Private to You &bull; Edit Only Your Plan
-                    </>
-                  ) : isAdmin ? (
-                    <>
-                      <ShieldAlert className="w-3 h-3" />
-                      Admin View &bull; All Faculties &amp; Replacements
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-3 h-3" />
-                      Student Read-Only View
-                    </>
-                  )}
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-1">
-                {isDirector
-                  ? directorScope === 'my_plan'
-                    ? 'Manage your own teaching lecture plan, upload syllabi with AI, or switch to Inspect Faculty Plans to monitor every faculty member.'
-                    : 'Inspect any faculty member’s lecture plan, syllabus delivery progress, replacements, and missed lecture reasons.'
-                  : isFaculty
-                  ? 'Manage your own private subject lecture plan. Other faculties cannot view or edit your plan. Use the corner notification button to receive and accept replacement requests.'
-                  : isAdmin
-                  ? 'Filter across all teachers to inspect each faculty member’s separate lecture plan, see who took every lecture, and track replacement classes.'
-                  : 'Track scheduled lecture dates, topics, assigned faculty, and replacement faculty updates.'}
+              <h2 className="text-base sm:text-lg font-bold text-slate-950 dark:text-white tracking-tight leading-tight truncate">
+                {isFaculty
+                  ? `${currentUser.name}'s Lecture Plan`
+                  : isAdmin && selectedTeacherInfo
+                  ? `${selectedTeacherInfo.name}'s Lecture Plan`
+                  : isDirector
+                  ? 'All Faculty Lecture Plans'
+                  : 'Lecture Plan'}
+              </h2>
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-300 mt-0.5 flex items-center gap-1.5">
+                {isDirector ? (
+                  <span>
+                    {directorScope === 'my_plan'
+                      ? 'Director personal plan'
+                      : 'Director oversight · All faculty plans'}
+                  </span>
+                ) : isFaculty ? (
+                  <span>Private plan · Only visible to you</span>
+                ) : isAdmin ? (
+                  <span>Admin view · All faculties &amp; replacements</span>
+                ) : (
+                  <span>Read-only schedule</span>
+                )}
               </p>
-
-              {/* Director Dual-Mode Switcher: My Lecture Plan vs Inspect All Faculty Lecture Plans */}
-              {isDirector && (
-                <div className="inline-flex items-center gap-1 p-1 mt-3 rounded-2xl bg-slate-100 dark:bg-[#2c363b] border border-slate-200 dark:border-[#55666d]">
-                  <button
-                    type="button"
-                    onClick={() => setDirectorScope('my_plan')}
-                    className={cn(
-                      'no-theme-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer',
-                      directorScope === 'my_plan'
-                        ? 'bg-brand text-white shadow-xs'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#3a474e]'
-                    )}
-                  >
-                    <User className="w-3.5 h-3.5" />
-                    <span>My Lecture Plan</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDirectorScope('all_faculty')}
-                    className={cn(
-                      'no-theme-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer',
-                      directorScope === 'all_faculty'
-                        ? 'bg-amber-600 text-white shadow-xs'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#3a474e]'
-                    )}
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>Inspect Faculty Lecture Plans ({teacherDirectory.length})</span>
-                  </button>
-                </div>
-              )}
             </div>
-          </div>
 
-          {/* Right Corner Controls: Faculty Corner Replacement Notification Button + Summary Stats */}
-          <div className="flex flex-col items-stretch sm:items-end gap-3 shrink-0">
-            {isFaculty && (
-              <div className="relative self-start sm:self-end">
+            {isDirector && (
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-[#2c363b] border border-slate-200 dark:border-[#55666d] sm:ml-2">
                 <button
                   type="button"
-                  id="lecture-plan-replacement-bell-btn"
-                  onClick={() => {
-                    setIsNotificationDrawerOpen((prev) => !prev);
-                    if (incomingOtherCoverRequests.length > 0) {
-                      setNotifTab('incoming');
-                    } else if (pendingAcknowledgements.length > 0) {
-                      setNotifTab('mine');
-                    }
-                  }}
+                  onClick={() => setDirectorScope('my_plan')}
                   className={cn(
-                    'no-theme-btn relative inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl border-2 text-xs font-extrabold shadow-xs transition-all cursor-pointer',
-                    cornerNotificationCount > 0
-                      ? 'bg-amber-500 hover:bg-amber-600 border-amber-400 text-white shadow-amber-500/20'
-                      : 'bg-white dark:bg-[#354146] hover:bg-slate-50 dark:hover:bg-[#3e4c52] border-slate-200 dark:border-[#55666d] text-slate-800 dark:text-white'
+                    'no-theme-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer',
+                    directorScope === 'my_plan'
+                      ? 'bg-brand text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#3a474e]'
                   )}
-                  title="View incoming lecture replacement requests from other faculties"
-                  aria-label="Replacement Requests Notifications"
-                  aria-expanded={isNotificationDrawerOpen}
                 >
-                  {cornerNotificationCount > 0 ? (
-                    <BellRing className="w-4 h-4 animate-pulse shrink-0" />
-                  ) : (
-                    <Bell className="w-4 h-4 shrink-0" />
+                  <User className="w-3 h-3" />
+                  <span>My Plan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDirectorScope('all_faculty')}
+                  className={cn(
+                    'no-theme-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer',
+                    directorScope === 'all_faculty'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#3a474e]'
                   )}
-                  <span>Replacement Requests</span>
-                  <span
-                    className={cn(
-                      'inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-extrabold',
-                      cornerNotificationCount > 0
-                        ? 'bg-white text-amber-700'
-                        : 'bg-slate-200 dark:bg-[#2c363b] text-slate-700 dark:text-slate-200'
-                    )}
-                  >
-                    {cornerNotificationCount}
-                  </span>
+                >
+                  <Users className="w-3 h-3" />
+                  <span>All Faculty ({teacherDirectory.length})</span>
                 </button>
               </div>
             )}
+          </div>
 
-            {/* Summary Stats */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#354146] border border-slate-200/90 dark:border-[#55666d] text-center min-w-[84px]">
-                <p className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-300 font-bold">
-                  Planned
-                </p>
-                <p className="text-lg font-extrabold text-slate-950 dark:text-white mt-0.5">
+          {/* Right: Inline Compact Stats Strip + Replacement Requests Button */}
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
+            <div className="inline-flex items-center divide-x divide-slate-200/90 dark:divide-[#4a575e] rounded-xl bg-white/80 dark:bg-[#2c363b]/90 border border-slate-200/80 dark:border-[#4b5860] px-1 py-1">
+              <div className="px-2.5 py-0.5 flex items-baseline gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-300">Planned</span>
+                <span className="text-sm font-extrabold tabular-nums text-slate-950 dark:text-white">
                   {counts.total}
-                </p>
+                </span>
               </div>
-              <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/10 dark:bg-emerald-950/35 border border-emerald-500/25 text-center min-w-[84px]">
-                <p className="text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-300 font-bold">
-                  Done (✓)
-                </p>
-                <p className="text-lg font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">
+              <div className="px-2.5 py-0.5 flex items-baseline gap-1.5">
+                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">Done</span>
+                <span className="text-sm font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">
                   {counts.completed}
-                </p>
+                </span>
               </div>
-              <div className="px-3.5 py-2.5 rounded-2xl bg-violet-500/10 dark:bg-violet-950/35 border border-violet-500/30 text-center min-w-[84px]">
-                <p className="text-[10px] uppercase tracking-wider text-violet-700 dark:text-violet-300 font-bold">
-                  Replaced
-                </p>
-                <p className="text-lg font-extrabold text-violet-700 dark:text-violet-300 mt-0.5">
+              <div className="px-2.5 py-0.5 flex items-baseline gap-1.5">
+                <span className="text-[11px] font-medium text-violet-700 dark:text-violet-300">Replaced</span>
+                <span className="text-sm font-extrabold tabular-nums text-violet-700 dark:text-violet-300">
                   {counts.covered}
-                </p>
+                </span>
               </div>
-              <div className="px-3.5 py-2.5 rounded-2xl bg-rose-500/10 dark:bg-rose-950/35 border border-rose-500/25 text-center min-w-[84px]">
-                <p className="text-[10px] uppercase tracking-wider text-rose-700 dark:text-rose-300 font-bold">
-                  Missed (✕)
-                </p>
-                <p className="text-lg font-extrabold text-rose-700 dark:text-rose-300 mt-0.5">
+              <div className="px-2.5 py-0.5 flex items-baseline gap-1.5">
+                <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">Missed</span>
+                <span className="text-sm font-extrabold tabular-nums text-rose-700 dark:text-rose-300">
                   {counts.missed}
-                </p>
+                </span>
               </div>
             </div>
+
+            {isFaculty && (
+              <button
+                type="button"
+                id="lecture-plan-replacement-bell-btn"
+                onClick={() => {
+                  setIsNotificationDrawerOpen((prev) => !prev);
+                  if (incomingOtherCoverRequests.length > 0) {
+                    setNotifTab('incoming');
+                  } else if (pendingAcknowledgements.length > 0) {
+                    setNotifTab('mine');
+                  }
+                }}
+                className={cn(
+                  'no-theme-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer',
+                  cornerNotificationCount > 0
+                    ? 'bg-amber-500 hover:bg-amber-600 border-amber-400 text-white'
+                    : 'bg-white dark:bg-[#354146] hover:bg-slate-50 dark:hover:bg-[#3e4c52] border-slate-200 dark:border-[#55666d] text-slate-800 dark:text-white'
+                )}
+                title="View incoming lecture replacement requests"
+                aria-label="Replacement Requests"
+                aria-expanded={isNotificationDrawerOpen}
+              >
+                {cornerNotificationCount > 0 ? (
+                  <BellRing className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>Replacements</span>
+                <span
+                  className={cn(
+                    'tabular-nums font-extrabold text-[11px]',
+                    cornerNotificationCount > 0
+                      ? 'text-white'
+                      : 'text-slate-500 dark:text-slate-300'
+                  )}
+                >
+                  {cornerNotificationCount}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1499,7 +1534,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: '100%', opacity: 0.8 }}
               transition={{ type: 'spring', damping: 28, stiffness: 300 }}
-              className="w-full max-w-lg bg-white dark:bg-[#2f393e] border-l border-slate-200 dark:border-[#55666d] shadow-2xl h-full flex flex-col overflow-hidden"
+              className="w-full max-w-lg bg-white dark:bg-[#2f393e] border-l border-slate-200 dark:border-[#55666d] shadow-2xl h-[100dvh] flex flex-col overflow-hidden"
             >
               {/* Drawer Header */}
               <div className="px-5 py-4 bg-slate-50 dark:bg-[#354146] border-b border-slate-200 dark:border-[#55666d] flex items-center justify-between gap-3">
@@ -1624,10 +1659,13 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
 
                             <div>
                               <p className="text-sm font-extrabold text-slate-950 dark:text-white">
-                                {req.topicName}
+                                {capitalizeTopicFirstLetter(req.topicName)}
                               </p>
+                              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                                {renderUnitBadge(req.unit)}
+                              </div>
                               {(req.courseTitle || req.courseCode) && (
-                                <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-0.5">
+                                <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-1">
                                   Subject: {req.courseTitle || req.courseCode}
                                   {req.courseTitle && req.courseCode ? ` (${req.courseCode})` : ''}
                                 </p>
@@ -1715,8 +1753,11 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                               </span>
                             </div>
                             <p className="text-sm font-extrabold text-slate-950 dark:text-white">
-                              {req.topicName}
+                              {capitalizeTopicFirstLetter(req.topicName)}
                             </p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {renderUnitBadge(req.unit)}
+                            </div>
                             {(req.courseTitle || req.courseCode) && (
                               <p className="text-xs font-bold text-violet-800 dark:text-violet-200">
                                 Subject: {req.courseTitle || req.courseCode}
@@ -1814,8 +1855,11 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                               </span>
                             </div>
                             <p className="text-sm font-extrabold text-slate-950 dark:text-white">
-                              {item.topicName}
+                              {capitalizeTopicFirstLetter(item.topicName)}
                             </p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {renderUnitBadge(item.unit)}
+                            </div>
                             <div className="pt-2 border-t border-slate-200/80 dark:border-[#55666d] flex items-center justify-between gap-2 flex-wrap">
                               {isAccepted ? (
                                 item.substituteAcknowledged ? (
@@ -1960,9 +2004,12 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                       </span>
                     </div>
                     <p className="text-sm font-extrabold text-slate-950 dark:text-white">
-                      {item.topicName}
+                      {capitalizeTopicFirstLetter(item.topicName)}
                       {item.courseTitle ? ` — ${item.courseTitle}` : ''}
                     </p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {renderUnitBadge(item.unit)}
+                    </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
                       {item.substituteFacultyName}
                       {item.substituteFacultyEmail ? ` (${item.substituteFacultyEmail})` : ''} accepted charge
@@ -2166,14 +2213,10 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                         >
                           <td className="px-3.5 py-3 align-top">
                             <p className="font-extrabold text-slate-950 dark:text-white">
-                              {entry.topicName}
+                              {capitalizeTopicFirstLetter(entry.topicName)}
                             </p>
                             <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                              {entry.unit && (
-                                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200/70 dark:border-indigo-700/50">
-                                  {entry.unit}
-                                </span>
-                              )}
+                              {renderUnitBadge(entry.unit)}
                               {entry.program && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#354146] text-slate-700 dark:text-slate-200">
                                   {entry.program}
@@ -2361,8 +2404,11 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                             )}
                           </div>
                           <p className="text-sm font-extrabold text-slate-950 dark:text-white mt-1.5">
-                            {report.topicName}
+                            {capitalizeTopicFirstLetter(report.topicName)}
                           </p>
+                          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                            {renderUnitBadge(report.unit)}
+                          </div>
                         </div>
                         <span className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
                           <X className="w-4 h-4 stroke-[3]" />
@@ -2400,7 +2446,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
       {/* Search, Filters & Faculty Quick Action Bar */}
       <div className="theme-section-card rounded-3xl p-4 sm:p-5 shadow-xs space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
+          <div className="relative flex-1 min-w-0 w-full xl:max-w-md">
             <Search className="w-4 h-4 text-slate-400 dark:text-slate-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -2414,14 +2460,14 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
           <div className="flex items-center gap-2 flex-wrap">
             {/* Teacher Filter Dropdown (Admin & Students) */}
             {!isFaculty && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
                 <Users className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
                 <select
                   id="lecture-plan-teacher-select"
                   value={selectedTeacherKey}
                   onChange={(e) => setSelectedTeacherKey(e.target.value)}
                   aria-label="Filter by teacher"
-                  className="py-1.5 px-2.5 text-xs font-bold rounded-xl max-w-[220px]"
+                  className="py-1.5 px-2.5 text-xs font-bold rounded-xl w-full sm:w-auto sm:max-w-[220px]"
                 >
                   <option value="all">All Teachers ({sortedPlans.length})</option>
                   {teacherDirectory.map((t) => (
@@ -2460,7 +2506,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
             </div>
 
             {/* Course / Program Filter */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
               <GraduationCap className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
               <select
                 id="lecture-plan-course-select"
@@ -2475,7 +2521,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                   }
                 }}
                 aria-label="Filter by course"
-                className="py-1.5 px-2.5 text-xs font-bold rounded-xl max-w-[190px]"
+                className="py-1.5 px-2.5 text-xs font-bold rounded-xl w-full sm:w-auto sm:max-w-[190px]"
               >
                 <option value="all">All Courses</option>
                 {availableCourses.map((prog) => (
@@ -2487,7 +2533,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
             </div>
 
             {/* Semester Filter */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
               <Filter className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
               <select
                 id="lecture-plan-semester-select"
@@ -2502,7 +2548,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                   }
                 }}
                 aria-label="Filter by semester"
-                className="py-1.5 px-2.5 text-xs font-bold rounded-xl"
+                className="py-1.5 px-2.5 text-xs font-bold rounded-xl w-full sm:w-auto"
               >
                 <option value="all">All Semesters</option>
                 {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
@@ -2514,7 +2560,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
             </div>
 
             {/* Semester-Specific Subject Dropdown */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
               <BookOpen className="w-3.5 h-3.5 text-brand dark:text-[#a3f7bf] shrink-0" />
               <select
                 id="lecture-plan-subject-select"
@@ -2529,7 +2575,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                   }
                 }}
                 aria-label="Filter by subject"
-                className="py-1.5 px-2.5 text-xs font-bold rounded-xl max-w-[230px] disabled:opacity-60"
+                className="py-1.5 px-2.5 text-xs font-bold rounded-xl w-full sm:w-auto sm:max-w-[230px] disabled:opacity-60"
               >
                 {semesterFilter === 'all' ? (
                   <option value="all">Select Semester for Subjects</option>
@@ -2546,17 +2592,16 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
               </select>
             </div>
 
-            {/* Faculty AI Syllabus Upload & Auto-Schedule Trigger */}
+            {/* Faculty Syllabus Upload & Auto-Schedule Trigger */}
             {isFaculty && (
               <button
                 type="button"
                 id="lecture-plan-upload-syllabus-btn"
                 onClick={() => setIsSyllabusModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-blue-700 hover:opacity-95 text-white text-xs font-extrabold shadow-xs cursor-pointer transition-all"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs cursor-pointer transition-all"
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
-                <Sparkles className="w-3.5 h-3.5 text-amber-200 shrink-0" />
-                <span>Upload Syllabus (AI)</span>
+                <span>Upload Syllabus</span>
               </button>
             )}
 
@@ -2729,6 +2774,15 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                               }}
                             />
                             <div className="flex items-center gap-2 flex-wrap">
+                              <input
+                                type="text"
+                                list="lecture-unit-suggestions"
+                                value={editUnit}
+                                onChange={(e) => setEditUnit(e.target.value)}
+                                placeholder="Unit (e.g. Unit I – Basics & Flow)"
+                                aria-label="Edit lecture unit"
+                                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/50 w-48"
+                              />
                               <select
                                 value={editProgram}
                                 onChange={(e) => {
@@ -2803,7 +2857,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                                     : 'text-slate-950 dark:text-white'
                                 )}
                               >
-                                {item.topicName}
+                                {capitalizeTopicFirstLetter(item.topicName)}
                               </p>
 
                               {isFaculty && (
@@ -2843,15 +2897,9 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                             </div>
 
                             {/* Second Row: Unit, Course, Subject & Semester Badges */}
-                            {(item.unit || item.program || item.courseTitle || item.courseCode || item.semester) && (
-                              <div className="w-full flex items-center gap-2 flex-wrap text-[11px] font-bold text-slate-500 dark:text-slate-300">
-                                {item.unit && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/50 max-w-full">
-                                    <Layers className="w-3 h-3 shrink-0" />
-                                    <span className="break-words">{item.unit}</span>
-                                  </span>
-                                )}
-                                {item.program && (
+                            <div className="w-full flex items-center gap-2 flex-wrap text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                              {renderUnitBadge(item.unit)}
+                              {item.program && (
                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#354146] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-[#55666d] whitespace-nowrap">
                                     <GraduationCap className="w-3 h-3 shrink-0 text-brand dark:text-[#a3f7bf]" />
                                     <span>{item.program}</span>
@@ -2872,7 +2920,6 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                                   </span>
                                 )}
                               </div>
-                            )}
 
                             {/* Full-width Cover Request Open Callout (Faculty & Admin only) */}
                             {item.substituteStatus === 'requested' && !isStudent && (
@@ -3399,6 +3446,15 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
                           </button>
                         </div>
                         <div className="flex items-center gap-2 flex-wrap">
+                          <input
+                            type="text"
+                            list="lecture-unit-suggestions"
+                            value={newUnit}
+                            onChange={(e) => setNewUnit(e.target.value)}
+                            placeholder="Unit (e.g. Unit I – Basics & Flow)"
+                            className="px-2.5 py-1 text-xs font-bold rounded-lg bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/50 w-48"
+                            aria-label="Lecture unit"
+                          />
                           <select
                             value={newProgram}
                             onChange={(e) => {
@@ -3659,7 +3715,7 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
         </div>
       </div>
 
-      {/* Faculty Only: AI Syllabus Upload & Timetable Auto-Scheduler Modal */}
+      {/* Faculty Only: Syllabus Upload & Timetable Auto-Scheduler Modal */}
       {isFaculty && (
         <SyllabusUploadModal
           isOpen={isSyllabusModalOpen}
@@ -3678,15 +3734,21 @@ export const LecturePlanModule: React.FC<LecturePlanModuleProps> = ({ onBackToTi
             if (created.length > 0) {
               showFeedback(
                 'success',
-                `AI Syllabus scheduled ${created.length} lecture ${
+                `Scheduled ${created.length} lecture ${
                   created.length === 1 ? 'topic' : 'topics'
-                } onto your timetable dates (weekends & government holidays skipped).`
+                } onto your timetable dates.`
               );
             }
             return created.length;
           }}
         />
       )}
+
+      <datalist id="lecture-unit-suggestions">
+        {unitSuggestions.map((u) => (
+          <option key={u} value={u} />
+        ))}
+      </datalist>
     </div>
   );
 };

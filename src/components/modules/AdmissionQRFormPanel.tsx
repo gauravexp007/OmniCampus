@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useRef, useState, useCallback, useEffect } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
 import {
   QrCode,
@@ -20,13 +20,20 @@ import {
   UserPlus,
   Database,
   Users,
+  Trash2,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { AdmissionCandidate, AdmissionFormConfig } from '../../types';
 import {
   extractFormIdFromInput,
   getGoogleFormsAccessToken,
+  signInGoogleForms,
 } from '../../services/googleFormsService';
+import { formatRealTimestamp } from '../../utils/timeHelpers';
+import {
+  isApprovingCandidateEmailValid,
+  selectNewUnapprovedAdmissions,
+} from '../../utils/admissionHelpers';
 
 const REGISTRATION_FIELDS = [
   'Name',
@@ -122,10 +129,12 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     clearAdmissionFormConfig,
     fetchGoogleFormRegisteredStudents,
     onboardAndEmailRegisteredStudent,
+    deleteAdmission,
   } = useERP();
 
   const [isFetchingStudents, setIsFetchingStudents] = useState(false);
   const [fetchedPreview, setFetchedPreview] = useState<AdmissionCandidate[] | null>(null);
+  const [newlyImportedIdSet, setNewlyImportedIdSet] = useState<Set<string>>(new Set());
   const [lastFetchedMeta, setLastFetchedMeta] = useState<{
     adminEmail: string;
     syncedAt: string;
@@ -137,6 +146,9 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
 
   // Confirmation dialog for unlinking Google Form
   const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [pendingDeleteCandidate, setPendingDeleteCandidate] = useState<AdmissionCandidate | null>(
+    null
+  );
 
   // Explicit confirmation modal for provisioning student profile + sending setup credentials
   const [pendingConfirmCandidates, setPendingConfirmCandidates] = useState<
@@ -178,18 +190,33 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     (c) =>
       c.source === 'Google Form' ||
       Boolean(c.googleFormResponseId) ||
-      c.id.startsWith('gform-')
+      String(c.id || '').startsWith('gform-')
   );
 
-  const pendingEmailCandidates = googleFormAdmissions.filter(
-    (c) =>
-      c.registrationEmailStatus !== 'Sent' &&
-      Boolean(
-        c.email &&
-          c.email.includes('@') &&
-          c.email.trim().toLowerCase() !== 'not-provided@email.com'
-      )
+  const pendingEmailCandidates = selectNewUnapprovedAdmissions(googleFormAdmissions).filter((c) =>
+    isApprovingCandidateEmailValid(c.email)
   );
+
+  // Keep fetched preview aligned with active unapproved admissions so deleted or approved entries vanish immediately
+  useEffect(() => {
+    setFetchedPreview((prev) => {
+      if (prev === null) return null;
+      const activeById = new Map(admissions.map((item) => [item.id, item]));
+      const next = prev
+        .map((item) => activeById.get(item.id))
+        .filter((item): item is AdmissionCandidate => {
+          if (!item) return false;
+          const alreadySent = item.registrationEmailStatus === 'Sent';
+          const alreadyEnrolled =
+            item.stage === 'Enrolled' && Boolean(item.studentAccountProvisioned);
+          return !alreadySent && !alreadyEnrolled;
+        });
+      if (next.length === prev.length && next.every((item, idx) => item === prev[idx])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [admissions]);
 
   const handleFetchRegisteredStudents = useCallback(async () => {
     if (fetchInProgressRef.current) return;
@@ -199,38 +226,63 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
     setStatusMsg(null);
 
     try {
-      const result = await fetchGoogleFormRegisteredStudents();
-      setFetchedPreview(result.registeredStudents);
+      // Obtain or reuse Google Forms & Gmail OAuth token using the registered Admin email
+      // Triggered directly from the click handler to preserve browser user-gesture popup allowance
+      let workspaceToken = getGoogleFormsAccessToken() || undefined;
+      if (!workspaceToken) {
+        try {
+          const authRes = await signInGoogleForms(registeredAdminEmail || undefined);
+          workspaceToken = authRes.accessToken;
+        } catch (authErr) {
+          // Continue with database read if popup was dismissed, and surface clear guidance
+          setErrorMsg(
+            formatErrorMessage(
+              authErr,
+              'Google Forms access was not granted — showing only previously saved unapproved registrations. Click Fetch again and allow Google Forms access to pull new submissions.'
+            )
+          );
+        }
+      }
+
+      const result = await fetchGoogleFormRegisteredStudents(workspaceToken);
+      setFetchedPreview(result.newStudents);
+      setNewlyImportedIdSet(new Set(result.newlyImportedIds || []));
       setLastFetchedMeta({
         adminEmail: result.adminEmail,
         syncedAt: result.syncedAt,
-        count: result.totalCount,
+        count: result.newStudents.length,
       });
 
-      if (result.totalCount > 0) {
-        const newNote =
-          result.newlyFetchedCount > 0 ? ` (${result.newlyFetchedCount} new)` : '';
+      if (result.googleFormsWarning) {
+        setErrorMsg(result.googleFormsWarning);
+      }
+
+      if (result.newStudents.length > 0) {
+        const justAddedNote =
+          result.newlyFetchedCount > 0 ? ` (${result.newlyFetchedCount} just submitted)` : '';
         setStatusMsg(
-          `Fetched ${result.totalCount} registered ${
-            result.totalCount === 1 ? 'student' : 'students'
-          }${newNote} from the database using ${result.adminEmail}.`
+          `Found ${result.newStudents.length} new ${
+            result.newStudents.length === 1 ? 'student' : 'students'
+          } awaiting approval${justAddedNote}. Review below to approve and send login credentials.`
         );
       } else {
         setStatusMsg(
-          `Database checked using ${result.adminEmail}. No Google Form student registrations found yet.`
+          result.totalCount > 0
+            ? `No new student entries found. All ${result.totalCount} fetched Google Form registrations have already been approved.`
+            : `Checked Google Form & database using ${result.adminEmail}. No new student registrations found yet.`
         );
       }
 
-      onFetchedStudents?.(result.registeredStudents);
+      onFetchedStudents?.(result.newStudents);
     } catch (err) {
       setErrorMsg(
-        formatErrorMessage(err, 'Failed to fetch registered students from the database.')
+        formatErrorMessage(err, 'Failed to fetch registered students from Google Forms & database.')
       );
     } finally {
       fetchInProgressRef.current = false;
       setIsFetchingStudents(false);
     }
-  }, [fetchGoogleFormRegisteredStudents, onFetchedStudents]);
+  }, [fetchGoogleFormRegisteredStudents, onFetchedStudents, registeredAdminEmail]);
 
   const executeSendRegistrationEmails = useCallback(
     async (candidates: AdmissionCandidate[]) => {
@@ -240,12 +292,29 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
       setErrorMsg(null);
       setStatusMsg(null);
 
-      const optionalGmailToken = getGoogleFormsAccessToken() || undefined;
+      // Ensure we have a valid Gmail OAuth token so the formal Registration Successful email
+      // (containing temporary login password + ERP portal URL) is delivered via Gmail
+      let gmailToken = getGoogleFormsAccessToken() || undefined;
+      if (!gmailToken) {
+        try {
+          const authRes = await signInGoogleForms(registeredAdminEmail || undefined);
+          gmailToken = authRes.accessToken;
+        } catch (authErr) {
+          setErrorMsg(
+            formatErrorMessage(
+              authErr,
+              'Please allow Gmail permission with your Admin Google account to send the student login password and ERP URL email.'
+            )
+          );
+          return;
+        }
+      }
 
       setIsSendingEmails(true);
       let sentCount = 0;
       let existingAccountCount = 0;
       const errors: string[] = [];
+      const approvedIds = new Set<string>();
 
       try {
         for (let i = 0; i < candidates.length; i++) {
@@ -255,9 +324,10 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
             total: candidates.length,
             currentName: cand.candidateName,
           });
-          const result = await onboardAndEmailRegisteredStudent(cand, optionalGmailToken);
+          const result = await onboardAndEmailRegisteredStudent(cand, gmailToken);
           if (result.ok && result.emailSent) {
             sentCount += 1;
+            approvedIds.add(cand.id);
             if (result.alreadyExisted) {
               existingAccountCount += 1;
             }
@@ -266,15 +336,22 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
           }
         }
 
+        if (approvedIds.size > 0) {
+          // Remove approved entries from the "New Students Awaiting Approval" list
+          setFetchedPreview((prev) =>
+            prev ? prev.filter((s) => !approvedIds.has(s.id)) : prev
+          );
+        }
+
         if (sentCount > 0) {
           const suffix =
             existingAccountCount > 0
               ? ` (${existingAccountCount} already had an active account).`
               : '.';
           setStatusMsg(
-            `Created student ${sentCount === 1 ? 'profile' : 'profiles'} and sent registration ${
-              sentCount === 1 ? 'email' : 'emails'
-            } to ${sentCount} ${sentCount === 1 ? 'student' : 'students'}${suffix}`
+            `Approved ${sentCount} ${sentCount === 1 ? 'student' : 'students'} and emailed login password & ERP portal URL to ${sentCount} ${
+              sentCount === 1 ? 'student' : 'students'
+            }${suffix}`
           );
         }
 
@@ -286,7 +363,7 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
         setEmailSendProgress(null);
       }
     },
-    [onboardAndEmailRegisteredStudent]
+    [onboardAndEmailRegisteredStudent, registeredAdminEmail]
   );
 
   const executeUnlinkForm = async () => {
@@ -713,50 +790,119 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
             </div>
           )}
 
-          {/* Compact fetched registered students preview right after clicking Fetch Registered Students */}
-          {fetchedPreview && fetchedPreview.length > 0 && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden">
-              <div className="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
+          {/* New unapproved students preview right after clicking Fetch Registered Students */}
+          {fetchedPreview !== null && (
+            <div className="rounded-xl border border-indigo-200/80 bg-slate-50/80 overflow-hidden">
+              <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white">
                 <div className="flex items-center gap-2 min-w-0">
                   <Users className="w-4 h-4 text-indigo-600 shrink-0" />
                   <p className="text-xs font-bold text-slate-900 truncate">
-                    Registered Students via Google Form ({fetchedPreview.length})
+                    New Students Awaiting Approval ({fetchedPreview.length})
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setFetchedPreview(null)}
-                  className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
-                  title="Close preview"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="divide-y divide-slate-200/70 max-h-56 overflow-y-auto">
-                {fetchedPreview.map((student) => (
-                  <div
-                    key={student.id}
-                    className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                <div className="flex items-center gap-2">
+                  {fetchedPreview.filter((s) => isApprovingCandidateEmailValid(s.email)).length > 1 && (
+                    <button
+                      type="button"
+                      disabled={isSendingEmails}
+                      onClick={() =>
+                        setPendingConfirmCandidates(
+                          fetchedPreview.filter((s) => isApprovingCandidateEmailValid(s.email))
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      <Send className="w-3 h-3" />
+                      <span>
+                        Approve & Send All (
+                        {fetchedPreview.filter((s) => isApprovingCandidateEmailValid(s.email)).length}
+                        )
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFetchedPreview(null)}
+                    className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                    title="Close preview"
                   >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-900 truncate">
-                        {student.candidateName}
-                      </p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        {student.email || 'No email'} {student.phone ? `• ${student.phone}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] font-medium text-slate-600 truncate max-w-[180px]">
-                        {student.programApplied}
-                      </span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {student.stage}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
+
+              {fetchedPreview.length > 0 ? (
+                <div className="divide-y divide-slate-200/70 max-h-72 overflow-y-auto">
+                  {fetchedPreview.map((student) => {
+                    const hasValidEmail = isApprovingCandidateEmailValid(student.email);
+                    const isJustImported = newlyImportedIdSet.has(student.id);
+                    return (
+                      <div
+                        key={student.id}
+                        className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs bg-white/70"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {student.candidateName}
+                            </p>
+                            {isJustImported && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                New
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {formatRealTimestamp(student.submittedAt || student.appliedDate)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {student.email || 'No email'}
+                            {student.phone ? ` • ${student.phone}` : ''}
+                            {student.city && student.city !== 'Not provided'
+                              ? ` • ${student.city}`
+                              : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <span className="text-[11px] font-medium text-slate-600 truncate max-w-[160px]">
+                            {student.programApplied}
+                          </span>
+                          {hasValidEmail ? (
+                            <button
+                              type="button"
+                              disabled={isSendingEmails}
+                              onClick={() => setPendingConfirmCandidates([student])}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>Approve & Send Mail</span>
+                            </button>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                              Missing Email
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isSendingEmails}
+                            onClick={() => setPendingDeleteCandidate(student)}
+                            title="Delete registration entry"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-60 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="px-4 py-4 text-center text-xs text-slate-500">
+                  No new unapproved students found. All submitted registrations have already been
+                  approved.
+                </div>
+              )}
             </div>
           )}
 
@@ -846,12 +992,13 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
                 </div>
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    Confirm & Send Registration{' '}
+                    Approve Student & Send Login Credentials{' '}
                     {pendingConfirmCandidates.length === 1 ? 'Email' : 'Emails'}?
                   </h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    Confirming will create a Student Profile in the database and send portal login
-                    setup instructions to the student&apos;s registered email address.
+                    Confirming will approve the student, create their Student Account in the
+                    database, and email their temporary login password along with the OmniCampus ERP
+                    portal URL via Gmail.
                   </p>
                 </div>
               </div>
@@ -896,6 +1043,59 @@ export const AdmissionQRFormPanel: React.FC<AdmissionQRFormPanelProps> = ({
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Confirm & Send ({pendingConfirmCandidates.length})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit User Confirmation Modal for Deleting a Registration Approval */}
+      {pendingDeleteCandidate && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Delete Registration Approval?</h4>
+                <p className="text-xs text-slate-500 mt-1">
+                  This permanently deletes <strong>{pendingDeleteCandidate.candidateName}</strong> (
+                  {pendingDeleteCandidate.email || 'No email'}) and any linked student records from
+                  the database. They will not reappear when fetching admissions again.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteCandidate(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteCandidate(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = pendingDeleteCandidate;
+                  setPendingDeleteCandidate(null);
+                  setFetchedPreview((prev) =>
+                    prev ? prev.filter((item) => item.id !== target.id) : prev
+                  );
+                  await deleteAdmission(target.id);
+                  setStatusMsg(
+                    `Permanently deleted ${target.candidateName}. This entry will not appear again after fetching.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirm Delete</span>
               </button>
             </div>
           </div>

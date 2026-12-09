@@ -50,7 +50,7 @@ export const PendingApprovalScreen: React.FC<PendingApprovalScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-indigo-50/70 dark:from-[#111317] dark:via-[#1a1e25] dark:to-[#222834] flex items-center justify-center p-4 sm:p-6">
+    <div className="min-h-[100dvh] w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-indigo-50/70 dark:from-[#111317] dark:via-[#1a1e25] dark:to-[#222834] flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-lg bg-white dark:bg-[#1e242e] rounded-2xl border border-slate-200 dark:border-slate-700/80 shadow-xl overflow-hidden">
         {/* Top Accent Banner */}
         <div

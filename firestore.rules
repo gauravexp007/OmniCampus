@@ -11,20 +11,68 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    function isDesignatedAdminEmail(email) {
+      return email is string && email.lower() in ['fab.gaurav007@gmail.com', 'uk143918@gmail.com'];
+    }
+
+    function hasAdminApprovalNotification(userId) {
+      return exists(/databases/$(database)/documents/notifications/$(('role-req-' + userId)))
+        && ('metadata' in get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data)
+        && get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata is map
+        && ('requestStatus' in get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata)
+        && get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata.requestStatus == 'approved'
+        && ('reviewedBy' in get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata)
+        && isDesignatedAdminEmail(get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata.reviewedBy);
+    }
+
+    function hasAdminApprovedRoleRequest(userId) {
+      return exists(/databases/$(database)/documents/role_requests/$(userId))
+        && ('status' in get(/databases/$(database)/documents/role_requests/$(userId)).data)
+        && get(/databases/$(database)/documents/role_requests/$(userId)).data.status == 'approved'
+        && ('reviewedBy' in get(/databases/$(database)/documents/role_requests/$(userId)).data)
+        && isDesignatedAdminEmail(get(/databases/$(database)/documents/role_requests/$(userId)).data.reviewedBy);
+    }
+
+    function hasAdminApprovedFacultyProfile(userId) {
+      return exists(/databases/$(database)/documents/faculty/$(userId))
+        && ('approvalStatus' in get(/databases/$(database)/documents/faculty/$(userId)).data)
+        && get(/databases/$(database)/documents/faculty/$(userId)).data.approvalStatus == 'approved'
+        && ('approvedBy' in get(/databases/$(database)/documents/faculty/$(userId)).data)
+        && isDesignatedAdminEmail(get(/databases/$(database)/documents/faculty/$(userId)).data.approvedBy);
+    }
+
+    function hasVerifiedAdminApproval(userId) {
+      return hasAdminApprovalNotification(userId)
+        || hasAdminApprovedRoleRequest(userId)
+        || hasAdminApprovedFacultyProfile(userId);
+    }
+
     function isFaculty() {
       return isAuthenticated()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['Faculty', 'Director']
         && (
-          !('approvalStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && ('role' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['Faculty', 'Director']
+            && (
+              !('approvalStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+              || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+              || hasVerifiedAdminApproval(request.auth.uid)
+            )
+          )
+          || (
+            hasAdminApprovedRoleRequest(request.auth.uid)
+            && ('requestedRole' in get(/databases/$(database)/documents/role_requests/$(request.auth.uid)).data)
+            && get(/databases/$(database)/documents/role_requests/$(request.auth.uid)).data.requestedRole in ['Faculty', 'Director']
+          )
+          || hasAdminApprovedFacultyProfile(request.auth.uid)
         );
     }
 
     function isAdmin() {
       return isAuthenticated()
         && (
-          request.auth.token.email in ['fab.gaurav007@gmail.com', 'uk143918@gmail.com']
+          isDesignatedAdminEmail(request.auth.token.email)
           || (
             exists(/databases/$(database)/documents/users/$(request.auth.uid))
             && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Admin'
@@ -43,12 +91,6 @@ service cloud.firestore {
         && data.approvalStatus == 'pending';
     }
 
-    function hasAdminApprovalNotification(userId) {
-      return exists(/databases/$(database)/documents/notifications/$(('role-req-' + userId)))
-        && get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata.requestStatus == 'approved'
-        && get(/databases/$(database)/documents/notifications/$(('role-req-' + userId))).data.metadata.reviewedBy in ['fab.gaurav007@gmail.com', 'uk143918@gmail.com'];
-    }
-
     function isSafeSelfUserUpdate(userId) {
       let oldRole = ('role' in resource.data) ? resource.data.role : 'Student';
       let newRole = ('role' in request.resource.data) ? request.resource.data.role : oldRole;
@@ -56,7 +98,7 @@ service cloud.firestore {
       let newStatus = ('approvalStatus' in request.resource.data) ? request.resource.data.approvalStatus : oldStatus;
       let unchangedPrivileges = (newRole == oldRole) && (newStatus == oldStatus);
       let requestingPendingRole = (newRole in ['Student', 'Faculty', 'Director']) && (newStatus == 'pending');
-      let syncingAdminApproval = (newRole in ['Student', 'Faculty', 'Director']) && (newStatus == 'approved') && hasAdminApprovalNotification(userId);
+      let syncingAdminApproval = (newRole in ['Student', 'Faculty', 'Director']) && (newStatus == 'approved') && hasVerifiedAdminApproval(userId);
       return newRole != 'Admin'
         && (unchangedPrivileges || requestingPendingRole || syncingAdminApproval);
     }
@@ -127,6 +169,26 @@ service cloud.firestore {
         && (!('fieldQuestionIds' in data) || data.fieldQuestionIds is map);
     }
 
+    function isValidDeletedAdmissionRecord(data) {
+      return data.keys().hasAll(['id', 'deletedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'admissionId',
+          'googleFormResponseId',
+          'email',
+          'candidateName',
+          'deletedBy',
+          'deletedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.deletedAt is string && data.deletedAt.size() > 0 && data.deletedAt.size() <= 64
+        && (!('admissionId' in data) || (data.admissionId is string && data.admissionId.size() <= 128))
+        && (!('googleFormResponseId' in data) || (data.googleFormResponseId is string && data.googleFormResponseId.size() <= 200))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('candidateName' in data) || (data.candidateName is string && data.candidateName.size() <= 150))
+        && (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 160));
+    }
+
     function isValidLecturePlan(data) {
       return data.keys().hasAll(['id', 'date', 'topicName', 'status', 'facultyName', 'createdAt'])
         && data.keys().hasOnly([
@@ -166,16 +228,16 @@ service cloud.firestore {
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.date is string && data.date.size() > 0 && data.date.size() <= 32
-        && data.topicName is string && data.topicName.size() > 0 && data.topicName.size() <= 300
+        && data.topicName is string && data.topicName.size() > 0 && data.topicName.size() <= 500
         && data.status in ['pending', 'completed', 'missed']
         && data.facultyName is string && data.facultyName.size() > 0 && data.facultyName.size() <= 150
         && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
         && (!('serialNo' in data) || data.serialNo is number)
-        && (!('timeSlot' in data) || (data.timeSlot is string && data.timeSlot.size() <= 64))
-        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 150))
+        && (!('timeSlot' in data) || (data.timeSlot is string && data.timeSlot.size() <= 100))
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 200))
         && (!('program' in data) || (data.program is string && data.program.size() <= 150))
         && (!('courseCode' in data) || (data.courseCode is string && data.courseCode.size() <= 64))
-        && (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 200))
+        && (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 300))
         && (!('semester' in data) || (data.semester is number && data.semester >= 1 && data.semester <= 12))
         && (!('department' in data) || (data.department is string && data.department.size() <= 150))
         && (!('missedReason' in data) || (data.missedReason is string && data.missedReason.size() <= 1000))
@@ -242,9 +304,9 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(requestId);
     }
 
-    // User Uploaded Files Collection (Strictly private to the uploading user)
+    // User Uploaded Files Collection (Private to uploading user; Admin can purge on account deletion)
     match /user_files/{fileId} {
-      allow read: if isAuthenticated() && resource.data.uploadedByUid == request.auth.uid;
+      allow read: if isAuthenticated() && (resource.data.uploadedByUid == request.auth.uid || isAdmin());
       allow create: if isAuthenticated()
         && request.resource.data.uploadedByUid == request.auth.uid
         && request.resource.data.name is string
@@ -252,7 +314,8 @@ service cloud.firestore {
         && request.resource.data.name.size() <= 300
         && request.resource.data.category is string
         && request.resource.data.category.size() <= 120;
-      allow update, delete: if isAuthenticated() && resource.data.uploadedByUid == request.auth.uid;
+      allow update: if isAuthenticated() && resource.data.uploadedByUid == request.auth.uid;
+      allow delete: if isAuthenticated() && (resource.data.uploadedByUid == request.auth.uid || isAdmin());
     }
 
     // Students Collection
@@ -261,10 +324,28 @@ service cloud.firestore {
       allow create, update, delete: if isAuthenticated();
     }
 
-    // Faculty Collection
+    // Faculty Collection (Only Admin can set approvalStatus/approvedBy fields)
     match /faculty/{facultyId} {
       allow read: if isAuthenticated();
-      allow create, update, delete: if isAuthenticated();
+      allow create: if isAdmin()
+        || (
+          isAuthenticated()
+          && !('approvalStatus' in request.resource.data)
+          && !('approvedBy' in request.resource.data)
+        );
+      allow update: if isAdmin()
+        || (
+          isAuthenticated()
+          && (
+            !('approvalStatus' in request.resource.data)
+            || ('approvalStatus' in resource.data && request.resource.data.approvalStatus == resource.data.approvalStatus)
+          )
+          && (
+            !('approvedBy' in request.resource.data)
+            || ('approvedBy' in resource.data && request.resource.data.approvedBy == resource.data.approvedBy)
+          )
+        );
+      allow delete: if isAdmin() || isFaculty();
     }
 
     // Courses Collection
@@ -332,6 +413,15 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(formConfigId);
     }
 
+    // Deleted Admissions Tombstone Registry (Admin-managed; suppresses re-fetching deleted approvals)
+    match /deleted_admissions/{tombstoneId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(tombstoneId)
+        && isValidDeletedAdmissionRecord(request.resource.data);
+      allow delete: if isAdmin() && isValidId(tombstoneId);
+    }
+
     // Official Documents Collection
     match /documents/{documentId} {
       allow read: if isAuthenticated();
@@ -368,10 +458,24 @@ service cloud.firestore {
       allow create, update, delete: if isAuthenticated();
     }
 
-    // Notifications Collection
+    function isSafeRoleRequestNotificationWrite(notificationId, data) {
+      return isAdmin()
+        || !notificationId.matches('^role-req-.*')
+        || (
+          !('metadata' in data)
+          || !(data.metadata is map)
+          || !('requestStatus' in data.metadata)
+          || data.metadata.requestStatus == 'pending'
+        );
+    }
+
+    // Notifications Collection (Non-admins cannot forge approved/rejected role-req-* records)
     match /notifications/{notificationId} {
       allow read: if isAuthenticated();
-      allow create, update, delete: if isAuthenticated();
+      allow create, update: if isAuthenticated()
+        && isSafeRoleRequestNotificationWrite(notificationId, request.resource.data);
+      allow delete: if isAuthenticated()
+        && (isAdmin() || !notificationId.matches('^role-req-.*'));
     }
 
     function isLecturePlanOwner(data) {
@@ -407,21 +511,21 @@ service cloud.firestore {
     // Lecture Plans Collection (Isolated per-faculty editing; Admin & Students read; Faculty can accept open replacements)
     match /lecture_plans/{planId} {
       allow read: if isAuthenticated();
-      allow create: if isFaculty()
+      allow create: if (isFaculty() || isAdmin())
         && isValidId(planId)
         && isValidLecturePlan(request.resource.data)
-        && (!('facultyUid' in request.resource.data) || request.resource.data.facultyUid == request.auth.uid);
-      allow update: if isFaculty()
+        && (isAdmin() || !('facultyUid' in request.resource.data) || request.resource.data.facultyUid == request.auth.uid);
+      allow update: if (isFaculty() || isAdmin())
         && isValidId(planId)
         && isValidLecturePlan(request.resource.data)
         && (
-          isLecturePlanOwner(resource.data)
+          isAdmin()
+          || isLecturePlanOwner(resource.data)
           || isValidSubstituteAcceptance(resource.data, request.resource.data)
           || isAssignedSubstituteUpdate(resource.data, request.resource.data)
         );
-      allow delete: if isFaculty()
-        && isValidId(planId)
-        && isLecturePlanOwner(resource.data);
+      allow delete: if isValidId(planId)
+        && (isAdmin() || (isFaculty() && isLecturePlanOwner(resource.data)));
     }
 
     function isValidQrAttendanceSession(data) {

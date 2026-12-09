@@ -15,6 +15,15 @@ import {
   Building2,
   Award,
   ClipboardList,
+  UserCheck,
+  Bell,
+  TrendingUp,
+  Library,
+  Briefcase,
+  FileCheck2,
+  HardDrive,
+  BarChart3,
+  Settings,
 } from 'lucide-react';
 import { ERPModuleId } from '../../types';
 import { useERP } from '../../context/ERPContext';
@@ -79,25 +88,42 @@ export const CommandDialog: React.FC<CommandDialogProps> = ({
 
   const quickActions = [
     { label: 'Campus Insights & Overview', module: 'dashboard' as ERPModuleId, icon: Sparkles },
+    { label: 'Academics & Syllabus', module: 'academics' as ERPModuleId, icon: BookOpen },
     { label: 'Open Lecture Plan (Dates & Topics)', module: 'lectureplan' as ERPModuleId, icon: ClipboardList },
     { label: 'View Today’s Timetable', module: 'timetable' as ERPModuleId, icon: CalendarDays },
     { label: 'Check Lecture Attendance', module: 'attendance' as ERPModuleId, icon: BookOpen },
     { label: 'Verify Exam Schedules & Dates', module: 'exams' as ERPModuleId, icon: FileSpreadsheet },
     { label: 'Check Results & Grades', module: 'results' as ERPModuleId, icon: Award },
+    { label: 'Notices & Circulars', module: 'notices' as ERPModuleId, icon: Bell },
+    { label: 'Performance Analytics', module: 'performance' as ERPModuleId, icon: TrendingUp },
+    { label: 'Document Vault', module: 'documents' as ERPModuleId, icon: FileCheck2 },
+    { label: 'Cloud Storage', module: 'userfiles' as ERPModuleId, icon: HardDrive },
+    ...(role === 'Faculty'
+      ? [
+          { label: 'Go to Student Directory', module: 'students' as ERPModuleId, icon: GraduationCap },
+          { label: 'Library Catalog', module: 'library' as ERPModuleId, icon: Library },
+        ]
+      : []),
     ...(role === 'Director'
       ? [
           { label: 'Faculty Directory & Oversight', module: 'faculty' as ERPModuleId, icon: Users },
           { label: 'Go to Student Directory', module: 'students' as ERPModuleId, icon: GraduationCap },
+          { label: 'Library Catalog', module: 'library' as ERPModuleId, icon: Library },
         ]
       : []),
     ...(role === 'Admin'
       ? [
+          { label: 'Admissions Desk & Approvals', module: 'admissions' as ERPModuleId, icon: UserCheck },
           { label: 'Faculty Directory', module: 'faculty' as ERPModuleId, icon: Users },
           { label: 'Go to Student Directory', module: 'students' as ERPModuleId, icon: GraduationCap },
           { label: 'Audit Fee Settlements & Invoices', module: 'finance' as ERPModuleId, icon: DollarSign },
+          { label: 'Library Catalog', module: 'library' as ERPModuleId, icon: Library },
           { label: 'Check Hostel Room Allocations', module: 'hostel' as ERPModuleId, icon: Building2 },
+          { label: 'HR & Staffing', module: 'hr' as ERPModuleId, icon: Briefcase },
+          { label: 'Analytics Reports', module: 'reports' as ERPModuleId, icon: BarChart3 },
         ]
       : []),
+    { label: 'System Settings & Theme', module: 'settings' as ERPModuleId, icon: Settings },
   ];
 
   return (
@@ -149,7 +175,7 @@ export const CommandDialog: React.FC<CommandDialogProps> = ({
             </div>
 
         {/* Results Container */}
-        <div className="max-h-[60vh] overflow-y-auto p-3 space-y-4">
+        <div className="max-h-[calc(100dvh-10rem)] sm:max-h-[60dvh] overflow-y-auto overscroll-contain p-3 space-y-4">
           {/* Quick Navigations */}
           {!query && (
             <div>

@@ -93,8 +93,19 @@ export const TimetableModule: React.FC<TimetableModuleProps> = ({ onOpenLectureP
     }
     return 'ALL';
   });
-  const [viewMode, setViewMode] = useState<'grid' | 'day' | 'agenda'>('grid');
-  const [selectedDay, setSelectedDay] = useState<TimetableDay>('Monday');
+  const [viewMode, setViewMode] = useState<'grid' | 'day' | 'agenda'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'day' : 'grid'
+  );
+  const [selectedDay, setSelectedDay] = useState<TimetableDay>(() => {
+    const weekdayMap: Record<number, TimetableDay> = {
+      1: 'Monday',
+      2: 'Tuesday',
+      3: 'Wednesday',
+      4: 'Thursday',
+      5: 'Friday',
+    };
+    return weekdayMap[new Date().getDay()] || 'Monday';
+  });
 
   // Modals
   const [isGeneratorOpen, setIsGeneratorOpen] = useState(false);

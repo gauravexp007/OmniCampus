@@ -698,7 +698,7 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
                     </div>
                   </div>
                 )}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-3">
+                <div className="grid grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2 sm:gap-3">
                   {bigSquareTiles.map((id) => renderTile(id, 'square'))}
                 </div>
               </div>
@@ -769,7 +769,7 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
                     </div>
                   </div>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 gap-1.5 sm:gap-2.5">
                   {smallBarTiles.map((id) => renderTile(id, 'bar'))}
                 </div>
               </div>
@@ -992,9 +992,9 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
             }
           }}
           className={cn(
-            'group relative overflow-hidden p-4 sm:p-5 rounded-3xl border border-slate-200/90 dark:border-[#55666d] bg-white dark:bg-[#354146]',
+            'group relative overflow-hidden p-2.5 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200/90 dark:border-[#55666d] bg-white dark:bg-[#354146]',
             'transition-all duration-300 ease-out cursor-pointer hover:-translate-y-1 select-none',
-            'flex flex-col items-center justify-center text-center gap-2 shadow-2xs min-h-[135px] sm:min-h-[150px] w-full',
+            'flex flex-col items-center justify-center text-center gap-1.5 sm:gap-2 shadow-2xs min-h-[84px] sm:min-h-[150px] w-full',
             meta.hoverBorder,
             meta.hoverShadow
           )}
@@ -1011,22 +1011,22 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
             )}
           />
 
-          {/* Large Centered Logo/Icon */}
+          {/* Centered Logo/Icon */}
           <div
             className={cn(
-              'w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center shrink-0 shadow-xs mx-auto',
+              'w-9 h-9 sm:w-16 sm:h-16 flex items-center justify-center shrink-0 shadow-xs mx-auto',
               'transition-all duration-300 ease-out group-hover:scale-110 group-hover:shadow-md',
               isEditMode
-                ? 'rounded-2xl ring-2 ring-brand/40'
-                : 'rounded-2xl',
+                ? 'rounded-xl sm:rounded-2xl ring-2 ring-brand/40'
+                : 'rounded-xl sm:rounded-2xl',
               meta.iconBg
             )}
           >
-            <Icon className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
+            <Icon className="w-4.5 h-4.5 sm:w-8 sm:h-8 stroke-[2.2]" />
           </div>
 
           {/* Tile Name Only */}
-          <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-brand transition-colors duration-200 text-center max-w-full px-1 mt-1 leading-snug break-words">
+          <span className="text-[10.5px] sm:text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-brand transition-colors duration-200 text-center max-w-full px-0.5 sm:px-1 mt-0.5 sm:mt-1 leading-tight break-words line-clamp-2">
             {meta.title}
           </span>
         </motion.div>
@@ -1053,24 +1053,24 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
             }
           }}
           className={cn(
-            'group relative overflow-hidden text-left px-3.5 py-3 rounded-2xl cursor-pointer neumorph-bar select-none',
-            'flex items-center justify-between gap-3 transition-all duration-200 bg-white dark:bg-[#354146] border border-slate-200/90 dark:border-[#55666d]'
+            'group relative overflow-hidden text-left px-2.5 py-2 sm:px-3.5 sm:py-3 rounded-xl sm:rounded-2xl cursor-pointer neumorph-bar select-none',
+            'flex items-center justify-between gap-2 sm:gap-3 transition-all duration-200 bg-white dark:bg-[#354146] border border-slate-200/90 dark:border-[#55666d]'
           )}
         >
           {/* Left: Prominent Icon & Tile Name */}
-          <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <div
               className={cn(
-                'w-9 h-9 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-all duration-300',
+                'w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-all duration-300',
                 isEditMode
-                  ? 'rounded-xl ring-2 ring-brand/30'
-                  : 'rounded-xl',
+                  ? 'rounded-lg sm:rounded-xl ring-2 ring-brand/30'
+                  : 'rounded-lg sm:rounded-xl',
                 meta.iconBg
               )}
             >
-              <Icon className="w-4.5 h-4.5 stroke-[2.2]" />
+              <Icon className="w-3.5 h-3.5 sm:w-4.5 sm:h-4.5 stroke-[2.2]" />
             </div>
-            <span className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-brand transition-colors duration-150 truncate">
+            <span className="text-[11px] sm:text-sm font-bold text-slate-900 dark:text-white group-hover:text-brand transition-colors duration-150 truncate">
               {meta.title}
             </span>
           </div>
@@ -1079,7 +1079,7 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
           {isEditMode ? (
             renderBarEditToolbar()
           ) : (
-            <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-brand group-hover:translate-x-0.5 transition-all shrink-0" />
+            <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 group-hover:text-brand group-hover:translate-x-0.5 transition-all shrink-0" />
           )}
         </motion.div>
       );
@@ -1113,7 +1113,7 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
               }
             }}
             className={cn(
-              'w-14 h-14 flex items-center justify-center shrink-0 relative transition-all duration-300 ease-out cursor-pointer',
+              'w-11 h-11 sm:w-14 sm:h-14 flex items-center justify-center shrink-0 relative transition-all duration-300 ease-out cursor-pointer',
               isEditMode
                 ? 'rounded-full group-hover:rounded-2xl hover:scale-105 shadow-md ring-2 ring-brand/40 bg-white dark:bg-[#252c38] text-slate-900 dark:text-white'
                 : 'rounded-full neumorph-circle'
@@ -1127,25 +1127,25 @@ export const ModularQuickAccess: React.FC<ModularQuickAccessProps> = ({
             {/* Inner Icon */}
             <div
               className={cn(
-                'w-9 h-9 flex items-center justify-center shrink-0 transition-all duration-300 ease-out',
+                'w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center shrink-0 transition-all duration-300 ease-out',
                 isEditMode
                   ? 'rounded-full group-hover:rounded-xl'
                   : 'rounded-full',
                 meta.iconBg
               )}
             >
-              <Icon className="w-5 h-5 stroke-[2.2]" />
+              <Icon className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.2]" />
             </div>
 
             {!isEditMode && (
-              <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-brand text-white text-[8px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#435055]">
+              <span className="absolute -top-0.5 -right-0.5 w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-brand text-white text-[8px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#435055]">
                 &bull;
               </span>
             )}
           </button>
 
           {/* Title label */}
-          <span className="text-[11px] font-extrabold text-slate-900 dark:text-white mt-1.5 text-center truncate max-w-[76px]">
+          <span className="text-[10px] sm:text-[11px] font-extrabold text-slate-900 dark:text-white mt-1 sm:mt-1.5 text-center truncate max-w-[64px] sm:max-w-[76px]">
             {meta.title}
           </span>
         </motion.div>

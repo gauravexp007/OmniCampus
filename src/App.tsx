@@ -13,6 +13,12 @@ import { useNetworkStatus } from './hooks/useNetworkStatus';
 import { GradientGreyBackground } from './components/common/GradientGreyBackground';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { extractQRScanParamsFromLocation } from './utils/qrAttendanceHelpers';
+import {
+  extractPortalLoginParamsFromLocation,
+  type ExtractedPortalLoginParams,
+} from './utils/portalUrlHelpers';
+import { signOut } from 'firebase/auth';
+import { auth } from './lib/firebase';
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/authHelpers';
 import { LazyModules, prefetchModule, prefetchRoleModulesInIdle } from './utils/moduleLoader';
 
@@ -81,10 +87,22 @@ function ERPAppContent() {
   const network = useNetworkStatus();
   const [currentModule, setCurrentModule] = useState<ERPModuleId>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState(false);
   const [resetPasswordEmail, setResetPasswordEmail] = useState<string | null>(null);
   const [resetPasswordToken, setResetPasswordToken] = useState<string | null>(null);
+  const [resetPasswordOobCode, setResetPasswordOobCode] = useState<string | null>(null);
+  const [forcedLoginContext, setForcedLoginContext] = useState<ExtractedPortalLoginParams | null>(
+    () => {
+      if (typeof window === 'undefined') return null;
+      return extractPortalLoginParamsFromLocation(window.location.search);
+    }
+  );
+  const [isPreparingFreshLogin, setIsPreparingFreshLogin] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(extractPortalLoginParamsFromLocation(window.location.search));
+  });
   const [qrAttendanceParams, setQrAttendanceParams] = useState<{
     sessionId: string;
     token: string;
@@ -113,6 +131,42 @@ function ERPAppContent() {
   });
   const mainViewportRef = useRef<HTMLElement>(null);
 
+  // When opened via an approval email link (?mode=portalLogin or ?mode=studentLogin),
+  // ALWAYS sign out any previously logged-in account (Admin or another student) so the
+  // recipient lands cleanly on the Login Page with their own email pre-filled.
+  useEffect(() => {
+    if (!isPreparingFreshLogin) return;
+    let cancelled = false;
+
+    const prepareCleanLoginPage = async () => {
+      try {
+        await signOut(auth);
+      } catch {
+        // Proceed to Login screen even if no active session existed
+      } finally {
+        if (typeof window !== 'undefined') {
+          const cleanUrl = window.location.origin + window.location.pathname;
+          window.history.replaceState({}, document.title, cleanUrl);
+        }
+        if (!cancelled) {
+          setIsPreparingFreshLogin(false);
+        }
+      }
+    };
+
+    void prepareCleanLoginPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [isPreparingFreshLogin]);
+
+  // Clear forcedLoginContext once the recipient completes sign-in
+  useEffect(() => {
+    if (!isPreparingFreshLogin && firebaseUser && forcedLoginContext) {
+      setForcedLoginContext(null);
+    }
+  }, [isPreparingFreshLogin, firebaseUser, forcedLoginContext]);
+
   // Check URL query parameters for password reset link
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -121,22 +175,44 @@ function ERPAppContent() {
       if (mode === 'resetPassword') {
         setResetPasswordEmail(params.get('email') || '');
         setResetPasswordToken(params.get('token') || '');
+        setResetPasswordOobCode(params.get('oobCode') || '');
       }
     }
   }, []);
 
   // Quietly pre-warm role-allowed section chunks during browser idle windows so section jumps are instant
   useEffect(() => {
-    if (!firebaseUser || isAuthLoading || qrAttendanceParams) return;
+    if (!firebaseUser || isAuthLoading || isPreparingFreshLogin || qrAttendanceParams) return;
     return prefetchRoleModulesInIdle(role);
-  }, [firebaseUser, isAuthLoading, role, qrAttendanceParams]);
+  }, [firebaseUser, isAuthLoading, isPreparingFreshLogin, role, qrAttendanceParams]);
 
-  // Stable instant navigation handler + scroll reset
+  // Close mobile drawer automatically if viewport expands to desktop
+  useEffect(() => {
+    const handleResize = () => {
+      if (window.innerWidth >= 768) {
+        setIsMobileSidebarOpen(false);
+      }
+    };
+    window.addEventListener('resize', handleResize, { passive: true });
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Stable instant navigation handler + scroll reset + close mobile drawer
   const handleSelectModule = React.useCallback((mod: ERPModuleId) => {
     prefetchModule(mod);
     setCurrentModule(mod);
+    setIsMobileSidebarOpen(false);
     if (mainViewportRef.current) {
       mainViewportRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  // Responsive sidebar toggle: opens slide-over drawer on mobile, collapses rail on desktop
+  const handleToggleSidebar = React.useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setIsMobileSidebarOpen((prev) => !prev);
+    } else {
+      setIsSidebarCollapsed((prev) => !prev);
     }
   }, []);
 
@@ -158,10 +234,15 @@ function ERPAppContent() {
       <Suspense fallback={<FullScreenChunkFallback />}>
         <SetNewPasswordScreen
           email={resetPasswordEmail}
+          oobCode={resetPasswordOobCode || ''}
           token={resetPasswordToken || ''}
-          onComplete={() => {
+          onComplete={(updatedEmail) => {
             setResetPasswordEmail(null);
             setResetPasswordToken(null);
+            setResetPasswordOobCode(null);
+            if (updatedEmail) {
+              setForcedLoginContext({ email: updatedEmail });
+            }
             if (typeof window !== 'undefined') {
               const cleanUrl = window.location.origin + window.location.pathname;
               window.history.replaceState({}, document.title, cleanUrl);
@@ -183,8 +264,8 @@ function ERPAppContent() {
     );
   }
 
-  // Loading state while checking Firebase Auth / streaming initial records
-  if (isAuthLoading) {
+  // Loading state while checking Firebase Auth or signing out a previous browser session for fresh email login
+  if (isAuthLoading || isPreparingFreshLogin) {
     return (
       <CampusSkeletonPreview
         reason="loading"
@@ -194,11 +275,17 @@ function ERPAppContent() {
   }
 
   // Gate ERP & QR Attendance behind OmniCampus ERP sign-in first:
-  // Students scanning an attendance QR log in here and are automatically moved to Mark Present right after login.
+  // Students scanning an attendance QR or opening an approval email link always land on the Login screen.
   if (!firebaseUser) {
     return (
       <Suspense fallback={<FullScreenChunkFallback />}>
-        <AuthScreen pendingAttendanceScan={Boolean(qrAttendanceParams)} />
+        <AuthScreen
+          pendingAttendanceScan={Boolean(qrAttendanceParams)}
+          initialEmail={forcedLoginContext?.email}
+          initialRole={forcedLoginContext?.role}
+          initialOpenResetModal={forcedLoginContext?.openReset}
+          fromApprovalEmail={Boolean(forcedLoginContext)}
+        />
       </Suspense>
     );
   }
@@ -339,29 +426,31 @@ function ERPAppContent() {
   };
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-slate-100 dark:bg-[#181b20] font-sans text-slate-900 dark:text-[#f8fafc] antialiased selection:bg-[#29a19c]/40 selection:text-white transition-colors duration-200">
+    <div className="relative flex h-[100dvh] w-full overflow-hidden bg-slate-100 dark:bg-[#181b20] font-sans text-slate-900 dark:text-[#f8fafc] antialiased selection:bg-[#29a19c]/40 selection:text-white transition-colors duration-200">
       {/* Background Gradient Shade Effect: Dark Grey & Light Grey */}
       <GradientGreyBackground />
 
-      {/* Sidebar Navigation */}
+      {/* Sidebar Navigation (Desktop Rail + Mobile Slide-Over Drawer) */}
       <Sidebar
         currentModule={currentModule}
         onSelectModule={handleSelectModule}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+        isMobileOpen={isMobileSidebarOpen}
+        onCloseMobile={() => setIsMobileSidebarOpen(false)}
         role={role}
       />
 
       {/* Main App Workspace */}
       <div className="relative z-10 flex flex-col flex-1 min-w-0 h-full overflow-hidden bg-transparent transition-colors duration-200">
         {/* Floating Curved Frosted Top Navbar (overlies viewport so scrolled content blurs behind it) */}
-        <div className="pointer-events-none absolute top-0 left-0 right-0 z-30 pt-3 px-3">
+        <div className="pointer-events-none absolute top-0 left-0 right-0 z-30 pt-2 sm:pt-3 px-2 sm:px-3">
           <Navbar
             user={currentUser}
             onOpenSearch={() => setIsCommandOpen(true)}
             onToggleAiDrawer={() => setIsAiDrawerOpen((prev) => !prev)}
             currentModule={currentModule}
-            onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+            onToggleSidebar={handleToggleSidebar}
             onSelectModule={handleSelectModule}
             isSidebarCollapsed={isSidebarCollapsed}
           />
@@ -371,15 +460,15 @@ function ERPAppContent() {
         <main
           ref={mainViewportRef}
           id="main-module-viewport"
-          className="flex-1 h-full overflow-y-auto overscroll-contain pt-[88px] sm:pt-[92px] md:pt-[96px] px-3 sm:px-4 md:px-6 pb-24 md:pb-6 bg-transparent dark:bg-transparent transition-colors duration-200"
+          className="flex-1 h-full overflow-y-auto overflow-x-hidden overscroll-contain pt-[64px] sm:pt-[90px] md:pt-[96px] px-2 sm:px-4 md:px-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6 bg-transparent dark:bg-transparent transition-colors duration-200"
         >
-          <div className="max-w-[1440px] mx-auto space-y-4 md:space-y-6">
+          <div className="max-w-[1440px] mx-auto space-y-3 sm:space-y-4 md:space-y-6">
             <motion.div
               key={currentModule}
               variants={pageTransitionVariants}
               initial="initial"
               animate="animate"
-              className="w-full"
+              className="w-full min-w-0"
             >
               <Suspense fallback={<ModuleSkeletonLoader moduleId={currentModule} />}>
                 {renderModuleContent()}
@@ -393,6 +482,8 @@ function ERPAppContent() {
           currentModule={currentModule}
           onSelectModule={handleSelectModule}
           onOpenAiCopilot={() => setIsAiDrawerOpen(true)}
+          onOpenAllModules={() => setIsMobileSidebarOpen((prev) => !prev)}
+          isMobileSidebarOpen={isMobileSidebarOpen}
         />
       </div>
 
@@ -402,7 +493,7 @@ function ERPAppContent() {
           <CommandDialog
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
-            onSelectModule={(mod) => setCurrentModule(mod)}
+            onSelectModule={handleSelectModule}
           />
         </Suspense>
       )}
