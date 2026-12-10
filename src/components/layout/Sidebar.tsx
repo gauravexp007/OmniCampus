@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   LayoutDashboard,
@@ -79,14 +79,79 @@ export const navItems: NavItem[] = [
   { id: 'settings', label: 'System Settings', icon: Settings, category: 'management', roles: ['Admin', 'Director', 'Faculty', 'Student'] },
 ];
 
-export const OmniCampusLogoIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M12 3L1.5 8.5L12 14L22.5 8.5L12 3Z" />
-    <path d="M5.5 12.2V16.5C5.5 18.8 8.4 20.5 12 20.5C15.6 20.5 18.5 18.8 18.5 16.5V12.2L12 15.6L5.5 12.2Z" />
-    <path d="M21.2 9.2V15.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" fill="none" />
-    <circle cx="21.2" cy="17.1" r="1.35" />
+export const OmniCampusLogoIcon: React.FC<{
+  className?: string;
+  isHovered?: boolean;
+}> = ({ className = 'w-6 h-6', isHovered = false }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={cn(className, 'overflow-visible')}
+    aria-hidden="true"
+  >
+    {/* Mortarboard cap tips & pops playfully on hover */}
+    <motion.g
+      style={{ transformOrigin: '12px 12px' }}
+      animate={
+        isHovered
+          ? {
+              rotate: [0, -14, 10, -4, 0],
+              y: [0, -2.4, 0.5, -0.6, 0],
+              scale: [1, 1.08, 0.97, 1.02, 1],
+            }
+          : { rotate: 0, y: 0, scale: 1 }
+      }
+      transition={
+        isHovered
+          ? { duration: 0.65, ease: [0.22, 1, 0.36, 1] }
+          : { type: 'spring', stiffness: 360, damping: 20 }
+      }
+    >
+      <path d="M12 3L1.5 8.5L12 14L22.5 8.5L12 3Z" />
+      <path d="M5.5 12.2V16.5C5.5 18.8 8.4 20.5 12 20.5C15.6 20.5 18.5 18.8 18.5 16.5V12.2L12 15.6L5.5 12.2Z" />
+    </motion.g>
+    {/* Academic tassel swings like a pendulum right behind the cap */}
+    <motion.g
+      style={{ transformOrigin: '21.2px 9.2px' }}
+      animate={
+        isHovered
+          ? { rotate: [0, 30, -24, 15, -7, 0] }
+          : { rotate: 0 }
+      }
+      transition={
+        isHovered
+          ? { duration: 0.78, ease: 'easeInOut' }
+          : { type: 'spring', stiffness: 320, damping: 18 }
+      }
+    >
+      <path
+        d="M21.2 9.2V15.4"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <circle cx="21.2" cy="17.1" r="1.35" />
+    </motion.g>
   </svg>
 );
+
+// Zero-delay buttery flow spring with a distinct extra-bouncy elastic settle (~12.2% overshoot)
+// at the end of both shrinking (250 -> 74, dipping smoothly to ~53px) and expanding (74 -> 250, peaking at ~272px).
+const SIDEBAR_BOUNCY_SPRING = {
+  type: 'spring' as const,
+  stiffness: 310,
+  damping: 17.5,
+  mass: 0.8,
+  restDelta: 0.15,
+};
+
+const SIDEBAR_LABEL_TRANSITION = {
+  type: 'spring' as const,
+  stiffness: 340,
+  damping: 19,
+  mass: 0.72,
+};
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
   currentModule,
@@ -98,6 +163,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   role = 'Admin' as UserRole,
 }) => {
   const { currentUser } = useERP();
+  const [isLogoHovered, setIsLogoHovered] = useState(false);
+  const [isMobileLogoHovered, setIsMobileLogoHovered] = useState(false);
+
   const [selectedTerm, setSelectedTermState] = React.useState<string>(() => {
     try {
       return localStorage.getItem('omnicampus_selected_term') || 'Fall 2026';
@@ -150,12 +218,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   return (
     <>
-    <aside
+    <motion.aside
       id="sidebar-navigation"
-      className={cn(
-        'relative hidden md:flex flex-col my-3 ml-3 h-[calc(100%-1.5rem)] rounded-3xl bg-gray-200 dark:bg-slate-900 border border-gray-300 dark:border-white/15 text-black dark:text-white transition-all duration-300 ease-in-out select-none z-30 shrink-0 shadow-xs overflow-hidden',
-        isCollapsed ? 'w-[70px]' : 'w-[250px]'
-      )}
+      initial={false}
+      animate={{ width: isCollapsed ? 74 : 250 }}
+      transition={SIDEBAR_BOUNCY_SPRING}
+      className="relative hidden md:flex flex-col my-3 ml-3 h-[calc(100%-1.5rem)] rounded-3xl bg-gray-200 dark:bg-slate-900 border border-gray-300 dark:border-white/15 text-black dark:text-white select-none z-30 shrink-0 shadow-xs overflow-hidden will-change-[width]"
     >
       {/* Background Layer: Super-light theme grey in Light Mode, Full-bleed Pattern in Dark Mode */}
       <div aria-hidden="true" className="sidebar-backdrop-layer">
@@ -172,63 +240,125 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       {/* Brand Header */}
-      <div className={cn(
-        'h-16 flex items-center border-b border-gray-300/90 dark:border-white/15 transition-all duration-200 overflow-visible shrink-0 relative z-10',
-        isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
-      )}>
-        <div className="flex items-center gap-2.5 overflow-visible min-w-0">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold transition-transform duration-200 hover:scale-105">
-            <OmniCampusLogoIcon className="w-5 h-5 text-black dark:text-white" />
-          </div>
-          {!isCollapsed && (
-            <div className="flex flex-col min-w-0 overflow-hidden whitespace-nowrap">
-              <span className="font-extrabold text-black dark:text-white text-base tracking-tight truncate">
-                OmniCampus
-              </span>
-              <span className="text-[10px] font-semibold text-black/75 dark:text-slate-200 uppercase tracking-wider">
-                {role} Campus
-              </span>
-            </div>
-          )}
+      <div
+        className={cn(
+          'h-16 flex items-center border-b border-gray-300/90 dark:border-white/15 overflow-visible shrink-0 relative z-10 transition-[padding] duration-300 ease-out',
+          isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+        )}
+      >
+        <div
+          className="flex items-center gap-2.5 overflow-visible min-w-0 cursor-pointer group/brand"
+          onMouseEnter={() => setIsLogoHovered(true)}
+          onMouseLeave={() => setIsLogoHovered(false)}
+          onClick={() => onSelectModule('dashboard')}
+          title="OmniCampus Home"
+        >
+          <motion.div
+            key={isCollapsed ? 'brand-logo-collapsed' : 'brand-logo-expanded'}
+            initial={{ scale: 0.88 }}
+            animate={
+              isLogoHovered
+                ? { scale: 1.12, y: -2, rotate: -5 }
+                : { scale: 1, y: 0, rotate: 0 }
+            }
+            whileTap={{ scale: 0.92, rotate: 0 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 13, mass: 0.68 }}
+            className="flex items-center justify-center w-9 h-9 rounded-xl bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold"
+          >
+            <OmniCampusLogoIcon
+              className="w-5 h-5 text-black dark:text-white"
+              isHovered={isLogoHovered}
+            />
+          </motion.div>
+          <AnimatePresence initial={false}>
+            {!isCollapsed && (
+              <motion.div
+                key="sidebar-brand-title"
+                initial={{ opacity: 0, x: -10, width: 0 }}
+                animate={{ opacity: 1, x: isLogoHovered ? 2 : 0, width: 'auto' }}
+                exit={{ opacity: 0, x: -8, width: 0, transition: { duration: 0.12, ease: 'easeIn' } }}
+                transition={SIDEBAR_LABEL_TRANSITION}
+                className="flex flex-col min-w-0 overflow-hidden whitespace-nowrap"
+              >
+                <span className="font-extrabold text-black dark:text-white text-base tracking-tight truncate">
+                  OmniCampus
+                </span>
+                <span className="text-[10px] font-semibold text-black/75 dark:text-slate-200 uppercase tracking-wider">
+                  {role} Campus
+                </span>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Collapse toggle button */}
-        {!isCollapsed && (
-          <button
-            id="sidebar-toggle-button"
-            onClick={onToggleCollapse}
-            className="no-theme-btn p-1.5 rounded-lg text-black/80 dark:text-white/80 hover:text-black dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors cursor-pointer shrink-0"
-            title="Collapse sidebar"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-        )}
+        <AnimatePresence initial={false}>
+          {!isCollapsed && (
+            <motion.button
+              key="sidebar-collapse-btn"
+              id="sidebar-toggle-button"
+              type="button"
+              onClick={onToggleCollapse}
+              initial={{ opacity: 0, scale: 0.7 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.7, transition: { duration: 0.1 } }}
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.84 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 18 }}
+              className="no-theme-btn p-1.5 rounded-lg text-black/80 dark:text-white/80 hover:text-black dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors cursor-pointer shrink-0"
+              title="Collapse sidebar"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </motion.button>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* When collapsed: small centered toggle button right under brand */}
-      {isCollapsed && (
-        <div className="flex justify-center pt-2 pb-1 shrink-0 overflow-visible relative z-10">
-          <button
-            id="sidebar-toggle-button-collapsed"
-            onClick={onToggleCollapse}
-            className="no-theme-btn p-1 rounded-lg text-black/80 dark:text-white/80 hover:text-black dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors cursor-pointer"
-            title="Expand sidebar"
+      <AnimatePresence initial={false}>
+        {isCollapsed && (
+          <motion.div
+            key="sidebar-expand-row"
+            initial={{ opacity: 0, height: 0, scale: 0.75 }}
+            animate={{ opacity: 1, height: 'auto', scale: 1 }}
+            exit={{ opacity: 0, height: 0, scale: 0.75, transition: { duration: 0.12, ease: 'easeIn' } }}
+            transition={{ type: 'spring', stiffness: 360, damping: 17, mass: 0.75 }}
+            className="flex justify-center overflow-hidden shrink-0 relative z-10"
           >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+            <div className="pt-2 pb-1">
+              <motion.button
+                id="sidebar-toggle-button-collapsed"
+                type="button"
+                onClick={onToggleCollapse}
+                whileHover={{ scale: 1.1 }}
+                whileTap={{ scale: 0.84 }}
+                className="no-theme-btn p-1 rounded-lg text-black/80 dark:text-white/80 hover:text-black dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors cursor-pointer"
+                title="Expand sidebar"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* User Profile Card */}
-      <div className={cn('py-3 transition-all duration-200 shrink-0 overflow-visible relative z-10', isCollapsed ? 'px-2' : 'px-3.5')}>
-        <button
+      <div
+        className={cn(
+          'py-3 shrink-0 overflow-visible relative z-10 transition-[padding] duration-300 ease-out',
+          isCollapsed ? 'px-2' : 'px-3.5'
+        )}
+      >
+        <motion.button
           id="nav-item-profile-top"
+          type="button"
           onClick={() => onSelectModule('profile')}
           onMouseEnter={() => prefetchModule('profile')}
           onFocus={() => prefetchModule('profile')}
           onTouchStart={() => prefetchModule('profile')}
+          whileTap={{ scale: 0.96 }}
           className={cn(
-            'no-theme-btn group relative flex items-center w-full rounded-2xl transition-all duration-200 text-left cursor-pointer border overflow-visible',
+            'no-theme-btn group relative flex items-center w-full rounded-2xl text-left cursor-pointer border overflow-hidden transition-colors duration-200',
             currentModule === 'profile'
               ? 'bg-gray-300/95 dark:bg-white/20 text-black dark:text-white border-gray-400/80 dark:border-white/35 shadow-sm font-bold backdrop-blur-md'
               : 'border-gray-300/90 dark:border-white/20 bg-white/55 dark:bg-white/[0.08] hover:bg-gray-300/60 dark:hover:bg-white/[0.15] hover:border-gray-400/80 dark:hover:border-white/35 text-black dark:text-white backdrop-blur-md shadow-xs',
@@ -252,40 +382,62 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               title="Online"
             />
           </div>
-          {!isCollapsed && (
-            <div className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-left">
-              <div className="flex items-center justify-between gap-1.5">
-                <p className="text-xs truncate font-extrabold tracking-tight text-black dark:text-white">
-                  {currentUser.name}
+          <AnimatePresence initial={false}>
+            {!isCollapsed && (
+              <motion.div
+                key="sidebar-profile-text"
+                initial={{ opacity: 0, x: -8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -6, transition: { duration: 0.1 } }}
+                transition={SIDEBAR_LABEL_TRANSITION}
+                className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-left"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <p className="text-xs truncate font-extrabold tracking-tight text-black dark:text-white">
+                    {currentUser.name}
+                  </p>
+                  <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 bg-gray-300/80 dark:bg-white/15 text-black dark:text-white/95">
+                    {currentUser.role}
+                  </span>
+                </div>
+                <p className="text-[10px] truncate mt-0.5 text-black/75 dark:text-slate-200/85">
+                  {currentUser.email}
                 </p>
-                <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 bg-gray-300/80 dark:bg-white/15 text-black dark:text-white/95">
-                  {currentUser.role}
-                </span>
-              </div>
-              <p className="text-[10px] truncate mt-0.5 text-black/75 dark:text-slate-200/85">
-                {currentUser.email}
-              </p>
-            </div>
-          )}
-        </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.button>
       </div>
 
       {/* Navigation List Organized in Clean Structure */}
-      <div className={cn(
-        'flex-1 overflow-y-auto overflow-x-hidden py-2.5 space-y-3.5 scrollbar-thin transition-all duration-200 relative z-10',
-        isCollapsed ? 'px-2' : 'px-3.5'
-      )}>
+      <div
+        data-overscroll-container="panel"
+        className={cn(
+          'flex-1 overflow-y-auto overflow-x-hidden overscroll-contain py-2.5 scrollbar-thin relative z-10 transition-[padding] duration-300 ease-out',
+          isCollapsed ? 'px-2' : 'px-3.5'
+        )}
+      >
+        <div data-overscroll-content="true" className="space-y-3.5">
         {categories.map((cat) => {
           const items = filteredItems.filter((i) => i.category === cat.key);
           if (items.length === 0) return null;
 
           return (
             <div key={cat.key} className="space-y-1.5 overflow-visible">
-              {!isCollapsed && (
-                <p className="px-3 text-[10px] font-bold tracking-wider uppercase text-black/70 dark:text-slate-200/80 mb-1 overflow-hidden whitespace-nowrap">
-                  {cat.label}
-                </p>
-              )}
+              <AnimatePresence initial={false}>
+                {!isCollapsed && (
+                  <motion.p
+                    key={`cat-label-${cat.key}`}
+                    initial={{ opacity: 0, height: 0, x: -6 }}
+                    animate={{ opacity: 1, height: 'auto', x: 0 }}
+                    exit={{ opacity: 0, height: 0, x: -6, transition: { duration: 0.12 } }}
+                    transition={SIDEBAR_LABEL_TRANSITION}
+                    className="px-3 text-[10px] font-bold tracking-wider uppercase text-black/70 dark:text-slate-200/80 mb-1 overflow-hidden whitespace-nowrap"
+                  >
+                    {cat.label}
+                  </motion.p>
+                )}
+              </AnimatePresence>
 
               <div className="space-y-1.5 overflow-visible">
                 {items.map((item) => {
@@ -319,8 +471,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           layoutId="activeSidebarIndicator"
                           transition={{
                             type: 'spring',
-                            stiffness: 450,
-                            damping: 34,
+                            stiffness: 380,
+                            damping: 22,
                           }}
                           className="absolute inset-0 bg-gray-300/95 dark:bg-white/20 rounded-2xl shadow-xs dark:shadow-md border border-gray-400/75 dark:border-white/30 dark:backdrop-blur-md z-0"
                         />
@@ -350,9 +502,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                   : 'text-black/80 dark:text-slate-200 group-hover:text-black dark:group-hover:text-white'
                               )}
                             />
-                            <span className="truncate whitespace-nowrap overflow-hidden font-semibold text-black dark:text-white">
+                            <motion.span
+                              initial={{ opacity: 0, x: -6 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={SIDEBAR_LABEL_TRANSITION}
+                              className="truncate whitespace-nowrap overflow-hidden font-semibold text-black dark:text-white"
+                            >
                               {item.label}
-                            </span>
+                            </motion.span>
                           </div>
 
                           {item.badge && (
@@ -383,6 +540,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </div>
           );
         })}
+        </div>
       </div>
 
       {/* Sidebar Footer with Settings Icon Button */}
@@ -437,9 +595,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </div>
 
           {!isCollapsed && (
-            <span className="relative z-10 truncate whitespace-nowrap overflow-hidden font-semibold text-black dark:text-white">
+            <motion.span
+              initial={{ opacity: 0, x: -6 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={SIDEBAR_LABEL_TRANSITION}
+              className="relative z-10 truncate whitespace-nowrap overflow-hidden font-semibold text-black dark:text-white"
+            >
               Settings
-            </span>
+            </motion.span>
           )}
 
           {isCollapsed && (
@@ -449,7 +612,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           )}
         </motion.button>
       </div>
-    </aside>
+    </motion.aside>
 
     {/* Mobile Slide-Over Curved Sidebar Drawer (Full Desktop Feature Parity on < 768px) */}
     <AnimatePresence>
@@ -478,7 +641,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             initial={{ x: '-100%', opacity: 0.9 }}
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: '-100%', opacity: 0.9 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 34 }}
+            transition={{ type: 'spring', stiffness: 300, damping: 18, mass: 0.85 }}
             className="relative z-10 flex flex-col my-2 ml-2 h-[calc(100dvh-1rem)] w-[min(256px,80vw)] rounded-2xl bg-gray-200 dark:bg-slate-900 border border-gray-300 dark:border-white/15 text-black dark:text-white select-none shadow-2xl overflow-hidden"
           >
             {/* Matching Backdrop Layer */}
@@ -497,10 +660,27 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
             {/* Mobile Drawer Brand Header + Close Button */}
             <div className="h-12 flex items-center justify-between px-3 border-b border-gray-300/90 dark:border-white/15 shrink-0 relative z-10">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold">
-                  <OmniCampusLogoIcon className="w-4 h-4 text-black dark:text-white" />
-                </div>
+              <div
+                className="flex items-center gap-2 min-w-0 cursor-pointer"
+                onMouseEnter={() => setIsMobileLogoHovered(true)}
+                onMouseLeave={() => setIsMobileLogoHovered(false)}
+                onClick={() => handleMobileNavigate('dashboard')}
+              >
+                <motion.div
+                  animate={
+                    isMobileLogoHovered
+                      ? { scale: 1.12, y: -1.5, rotate: -5 }
+                      : { scale: 1, y: 0, rotate: 0 }
+                  }
+                  whileTap={{ scale: 0.9 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 13 }}
+                  className="flex items-center justify-center w-7 h-7 rounded-lg bg-gray-300/90 dark:bg-white/15 border border-gray-400/60 dark:border-white/20 text-black dark:text-white shadow-xs shrink-0 font-bold"
+                >
+                  <OmniCampusLogoIcon
+                    className="w-4 h-4 text-black dark:text-white"
+                    isHovered={isMobileLogoHovered}
+                  />
+                </motion.div>
                 <div className="flex flex-col min-w-0">
                   <span className="font-extrabold text-black dark:text-white text-sm tracking-tight truncate leading-none">
                     OmniCampus
@@ -574,7 +754,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </div>
 
             {/* Scrollable Full Module List */}
-            <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-2.5 py-1.5 space-y-2.5 relative z-10">
+            <div
+              data-overscroll-container="panel"
+              className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-2.5 py-1.5 relative z-10"
+            >
+              <div data-overscroll-content="true" className="space-y-2.5">
               {categories.map((cat) => {
                 const items = filteredItems.filter((i) => i.category === cat.key);
                 if (items.length === 0) return null;
@@ -635,6 +819,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   </div>
                 );
               })}
+              </div>
             </div>
 
             {/* Mobile Drawer Settings Footer */}

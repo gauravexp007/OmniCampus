@@ -159,8 +159,12 @@ export const SetNewPasswordScreen: React.FC<SetNewPasswordScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full bg-slate-100 flex items-center justify-center p-4 font-sans text-slate-900 antialiased overflow-y-auto">
+    <div
+      data-overscroll-container="page"
+      className="min-h-[100dvh] h-[100dvh] w-full bg-slate-100 flex items-center justify-center p-4 font-sans text-slate-900 antialiased overflow-y-auto overscroll-contain"
+    >
       <motion.div
+        data-overscroll-content="true"
         initial={{ opacity: 0, scale: 0.97, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.2 }}

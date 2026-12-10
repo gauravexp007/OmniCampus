@@ -10,6 +10,7 @@ import { pageTransitionVariants } from './utils/motion';
 import { CampusSkeletonPreview } from './components/common/CampusSkeletonPreview';
 import { ModuleSkeletonLoader } from './components/common/ModuleSkeletonLoader';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
+import { useGlobalElasticOverscroll } from './hooks/useOverscrollBounce';
 import { GradientGreyBackground } from './components/common/GradientGreyBackground';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { extractQRScanParamsFromLocation } from './utils/qrAttendanceHelpers';
@@ -203,7 +204,7 @@ function ERPAppContent() {
     setCurrentModule(mod);
     setIsMobileSidebarOpen(false);
     if (mainViewportRef.current) {
-      mainViewportRef.current.scrollTop = 0;
+      mainViewportRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
@@ -215,6 +216,101 @@ function ERPAppContent() {
       setIsSidebarCollapsed((prev) => !prev);
     }
   }, []);
+
+  const handleToggleSidebarCollapse = React.useCallback(() => {
+    setIsSidebarCollapsed((prev) => !prev);
+  }, []);
+
+  const handleCloseMobileSidebar = React.useCallback(() => {
+    setIsMobileSidebarOpen(false);
+  }, []);
+
+  const handleOpenSearch = React.useCallback(() => {
+    setIsCommandOpen(true);
+  }, []);
+
+  const handleToggleAiDrawer = React.useCallback(() => {
+    setIsAiDrawerOpen((prev) => !prev);
+  }, []);
+
+  const handleOpenAiCopilot = React.useCallback(() => {
+    setIsAiDrawerOpen(true);
+  }, []);
+
+  const handleOpenAllModules = React.useCallback(() => {
+    setIsMobileSidebarOpen((prev) => !prev);
+  }, []);
+
+  // Memoize active module JSX so toggling sidebar collapse/expand never triggers
+  // a heavy module re-render — guarantees instant 0ms sidebar animation launch.
+  const renderedModuleContent = React.useMemo(() => {
+    const currentNavItem = navItems.find((item) => item.id === currentModule);
+    if (currentNavItem && !currentNavItem.roles.includes(role)) {
+      return (
+        <OverviewDashboard
+          onNavigate={handleSelectModule}
+          onOpenAiCopilot={handleOpenAiCopilot}
+        />
+      );
+    }
+
+    switch (currentModule) {
+      case 'dashboard':
+        return (
+          <OverviewDashboard
+            onNavigate={handleSelectModule}
+            onOpenAiCopilot={handleOpenAiCopilot}
+          />
+        );
+      case 'profile':
+        return <ProfileModule />;
+      case 'students':
+        return <StudentsModule />;
+      case 'faculty':
+        return <FacultyModule />;
+      case 'admissions':
+        return <AdmissionsModule />;
+      case 'academics':
+        return <AcademicsModule />;
+      case 'lectureplan':
+        return <LecturePlanModule onBackToTimetable={() => handleSelectModule('timetable')} />;
+      case 'attendance':
+        return <AttendanceModule />;
+      case 'timetable':
+        return <TimetableModule onOpenLecturePlan={() => handleSelectModule('lectureplan')} />;
+      case 'exams':
+        return <ExamsModule />;
+      case 'results':
+        return <ResultsModule />;
+      case 'notices':
+        return <NoticesModule />;
+      case 'performance':
+        return <StudentPerformanceAnalyticsDashboard onNavigate={handleSelectModule} />;
+      case 'finance':
+        return <FinanceModule />;
+      case 'library':
+        return <LibraryModule />;
+      case 'hostel':
+        return <HostelModule />;
+      case 'hr':
+        return <HRModule />;
+      case 'documents':
+        return <DocumentsModule />;
+      case 'userfiles':
+        return <UserFilesModule />;
+      case 'reports':
+        return <ReportsModule />;
+      case 'settings':
+        return <SettingsModule onNavigate={handleSelectModule} />;
+      default:
+        return (
+          <OverviewDashboard
+            onNavigate={handleSelectModule}
+            onOpenAiCopilot={handleOpenAiCopilot}
+          />
+        );
+    }
+  }, [currentModule, role, handleSelectModule, handleOpenAiCopilot]);
 
   // Keyboard shortcut for Command Palette (Ctrl+K / Cmd+K)
   useEffect(() => {
@@ -355,76 +451,6 @@ function ERPAppContent() {
     );
   }
 
-  const renderModuleContent = () => {
-    // Role protection check
-    const currentNavItem = navItems.find((item) => item.id === currentModule);
-    if (currentNavItem && !currentNavItem.roles.includes(role)) {
-      return (
-        <OverviewDashboard
-          onNavigate={handleSelectModule}
-          onOpenAiCopilot={() => setIsAiDrawerOpen(true)}
-        />
-      );
-    }
-
-    switch (currentModule) {
-      case 'dashboard':
-        return (
-          <OverviewDashboard
-            onNavigate={handleSelectModule}
-            onOpenAiCopilot={() => setIsAiDrawerOpen(true)}
-          />
-        );
-      case 'profile':
-        return <ProfileModule />;
-      case 'students':
-        return <StudentsModule />;
-      case 'faculty':
-        return <FacultyModule />;
-      case 'admissions':
-        return <AdmissionsModule />;
-      case 'academics':
-        return <AcademicsModule />;
-      case 'lectureplan':
-        return <LecturePlanModule onBackToTimetable={() => handleSelectModule('timetable')} />;
-      case 'attendance':
-        return <AttendanceModule />;
-      case 'timetable':
-        return <TimetableModule onOpenLecturePlan={() => handleSelectModule('lectureplan')} />;
-      case 'exams':
-        return <ExamsModule />;
-      case 'results':
-        return <ResultsModule />;
-      case 'notices':
-        return <NoticesModule />;
-      case 'performance':
-        return <StudentPerformanceAnalyticsDashboard onNavigate={handleSelectModule} />;
-      case 'finance':
-        return <FinanceModule />;
-      case 'library':
-        return <LibraryModule />;
-      case 'hostel':
-        return <HostelModule />;
-      case 'hr':
-        return <HRModule />;
-      case 'documents':
-        return <DocumentsModule />;
-      case 'userfiles':
-        return <UserFilesModule />;
-      case 'reports':
-        return <ReportsModule />;
-      case 'settings':
-        return <SettingsModule onNavigate={handleSelectModule} />;
-      default:
-        return (
-          <OverviewDashboard
-            onNavigate={handleSelectModule}
-            onOpenAiCopilot={() => setIsAiDrawerOpen(true)}
-          />
-        );
-    }
-  };
-
   return (
     <div className="relative flex h-[100dvh] w-full overflow-hidden bg-slate-100 dark:bg-[#181b20] font-sans text-slate-900 dark:text-[#f8fafc] antialiased selection:bg-[#29a19c]/40 selection:text-white transition-colors duration-200">
       {/* Background Gradient Shade Effect: Dark Grey & Light Grey */}
@@ -435,9 +461,9 @@ function ERPAppContent() {
         currentModule={currentModule}
         onSelectModule={handleSelectModule}
         isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+        onToggleCollapse={handleToggleSidebarCollapse}
         isMobileOpen={isMobileSidebarOpen}
-        onCloseMobile={() => setIsMobileSidebarOpen(false)}
+        onCloseMobile={handleCloseMobileSidebar}
         role={role}
       />
 
@@ -447,8 +473,8 @@ function ERPAppContent() {
         <div className="pointer-events-none absolute top-0 left-0 right-0 z-30 pt-2 sm:pt-3 px-2 sm:px-3">
           <Navbar
             user={currentUser}
-            onOpenSearch={() => setIsCommandOpen(true)}
-            onToggleAiDrawer={() => setIsAiDrawerOpen((prev) => !prev)}
+            onOpenSearch={handleOpenSearch}
+            onToggleAiDrawer={handleToggleAiDrawer}
             currentModule={currentModule}
             onToggleSidebar={handleToggleSidebar}
             onSelectModule={handleSelectModule}
@@ -460,9 +486,13 @@ function ERPAppContent() {
         <main
           ref={mainViewportRef}
           id="main-module-viewport"
+          data-overscroll-container="page"
           className="flex-1 h-full overflow-y-auto overflow-x-hidden overscroll-contain pt-[64px] sm:pt-[90px] md:pt-[96px] px-2 sm:px-4 md:px-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6 bg-transparent dark:bg-transparent transition-colors duration-200"
         >
-          <div className="max-w-[1440px] mx-auto space-y-3 sm:space-y-4 md:space-y-6">
+          <div
+            data-overscroll-content="true"
+            className="max-w-[1440px] mx-auto space-y-3 sm:space-y-4 md:space-y-6"
+          >
             <motion.div
               key={currentModule}
               variants={pageTransitionVariants}
@@ -471,7 +501,7 @@ function ERPAppContent() {
               className="w-full min-w-0"
             >
               <Suspense fallback={<ModuleSkeletonLoader moduleId={currentModule} />}>
-                {renderModuleContent()}
+                {renderedModuleContent}
               </Suspense>
             </motion.div>
           </div>
@@ -481,8 +511,8 @@ function ERPAppContent() {
         <MobileBottomNav
           currentModule={currentModule}
           onSelectModule={handleSelectModule}
-          onOpenAiCopilot={() => setIsAiDrawerOpen(true)}
-          onOpenAllModules={() => setIsMobileSidebarOpen((prev) => !prev)}
+          onOpenAiCopilot={handleOpenAiCopilot}
+          onOpenAllModules={handleOpenAllModules}
           isMobileSidebarOpen={isMobileSidebarOpen}
         />
       </div>
@@ -512,6 +542,8 @@ function ERPAppContent() {
 }
 
 export default function App() {
+  useGlobalElasticOverscroll(true);
+
   return (
     <ErrorBoundary>
       <ERPProvider>

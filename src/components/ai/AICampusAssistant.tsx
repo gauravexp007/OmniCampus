@@ -247,7 +247,10 @@ All added records are saved permanently to your Cloud Firestore database.`;
             </div>
 
         {/* Chat Message Stream */}
-        <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-4 space-y-4 bg-slate-50/50 dark:bg-[#181d23]">
+        <div
+          data-overscroll-container="panel"
+          className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-4 space-y-4 bg-slate-50/50 dark:bg-[#181d23]"
+        >
           {messages.map((m) => (
             <div
               key={m.id}

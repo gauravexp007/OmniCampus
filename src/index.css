@@ -2694,6 +2694,7 @@ body,
 #root {
   max-width: 100%;
   overflow-x: hidden;
+  overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -2711,9 +2712,14 @@ textarea {
   overscroll-behavior-x: contain;
 }
 
+[data-overscroll-container] {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
 #main-module-viewport {
   -webkit-overflow-scrolling: touch;
-  scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
 }
 
 /* Prevent sticky hover-lift transforms on pure touch screens */

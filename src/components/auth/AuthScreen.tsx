@@ -1065,6 +1065,7 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
     <div
       ref={pageContainerRef}
       id="auth-page-container"
+      data-overscroll-container="page"
       className={cn(
         'w-full h-[100dvh] min-h-[100dvh] relative overflow-x-hidden overflow-y-auto overscroll-contain transition-colors duration-700 selection:bg-blue-500 selection:text-white',
         isDarkMode
@@ -1138,7 +1139,10 @@ export const AuthScreen: React.FC<AuthModalProps> = ({
       </div>
 
       {/* Scrollable Inner Flex Canvas: centers when room allows, scrolls cleanly on shorter viewports */}
-      <div className="relative z-10 w-full min-h-full flex flex-col lg:flex-row items-center justify-start lg:justify-between gap-4 lg:gap-8 px-3 sm:px-6 lg:px-10 xl:px-16 pt-16 sm:pt-18 pb-10 lg:py-12">
+      <div
+        data-overscroll-content="true"
+        className="relative z-10 w-full min-h-full flex flex-col lg:flex-row items-center justify-start lg:justify-between gap-4 lg:gap-8 px-3 sm:px-6 lg:px-10 xl:px-16 pt-16 sm:pt-18 pb-10 lg:py-12"
+      >
       {/* =========================================================================
           SECTION 1: ANIMATION STAGE (Fully accessible in Tablet & Mobile at top;
           Side-by-side on desktop)

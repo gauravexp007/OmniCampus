@@ -39,6 +39,7 @@ export const RightSideModal: React.FC<RightSideModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        data-overscroll-container="panel"
         className={cn(
           'w-full max-w-full min-w-0 max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] overflow-y-auto overflow-x-hidden overscroll-contain animate-in fade-in slide-in-from-bottom-4 sm:slide-in-from-right-4 duration-150',
           maxWidthClass,

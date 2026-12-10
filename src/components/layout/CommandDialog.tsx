@@ -175,7 +175,10 @@ export const CommandDialog: React.FC<CommandDialogProps> = ({
             </div>
 
         {/* Results Container */}
-        <div className="max-h-[calc(100dvh-10rem)] sm:max-h-[60dvh] overflow-y-auto overscroll-contain p-3 space-y-4">
+        <div
+          data-overscroll-container="panel"
+          className="max-h-[calc(100dvh-10rem)] sm:max-h-[60dvh] overflow-y-auto overscroll-contain p-3 space-y-4"
+        >
           {/* Quick Navigations */}
           {!query && (
             <div>
